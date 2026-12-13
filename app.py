@@ -611,19 +611,26 @@ def _inject_enter_and_arrow_key_navigation(num_cols: int = 4):
                 }}
             }}
 
-            function formatDecimalOnBlur(el) {{
-                if (!el || !el.dataset || el.dataset.isDecimal !== "1") return;
+            function appendDotZeroIfNeeded(el) {{
+                if (!el) return;
                 const raw = (el.value || "").replace(/,/g, "").replace(/රු\\./g, "").replace(/Rs\\./g, "").trim();
                 if (raw === "") return;
-                const num = Number(raw);
-                if (!Number.isNaN(num) && Number.isFinite(num)) {{
-                    const formatted = num.toFixed(2);
-                    if (el.value !== formatted) {{
-                        const nativeSetter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value").set;
-                        nativeSetter.call(el, formatted);
-                        el.dispatchEvent(new Event("input", {{ bubbles: true }}));
-                        el.dispatchEvent(new Event("change", {{ bubbles: true }}));
-                    }}
+                if (!/^[-+]?\\d+(\\.\\d+)?$/.test(raw)) return;
+
+                let formatted = raw;
+                if (!raw.includes(".")) {{
+                    formatted = raw + ".00";
+                }} else {{
+                    const parts = raw.split(".");
+                    const dec = (parts[1] || "").padEnd(2, "0").slice(0, 2);
+                    formatted = parts[0] + "." + dec;
+                }}
+
+                if (el.value !== formatted) {{
+                    const nativeSetter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value").set;
+                    nativeSetter.call(el, formatted);
+                    el.dispatchEvent(new Event("input", {{ bubbles: true }}));
+                    el.dispatchEvent(new Event("change", {{ bubbles: true }}));
                 }}
             }}
 
@@ -644,17 +651,13 @@ def _inject_enter_and_arrow_key_navigation(num_cols: int = 4):
                     el => !el.disabled && el.offsetParent !== null
                 );
 
-                inputs.forEach((el, idx) => {{
+                inputs.forEach((el) => {{
                     if (el.dataset.navBound === "1") return;
                     el.dataset.navBound = "1";
 
-                    const colPos = idx % NUM_COLS;
-                    if (colPos === 2) {{
-                        el.dataset.isDecimal = "1";
-                        el.addEventListener("blur", function() {{
-                            formatDecimalOnBlur(el);
-                        }});
-                    }}
+                    el.addEventListener("focusout", function() {{
+                        appendDotZeroIfNeeded(el);
+                    }});
 
                     el.addEventListener("keydown", function(e) {{
                         const currentInputs = Array.from(scope.querySelectorAll('input[type="text"]')).filter(
@@ -667,28 +670,28 @@ def _inject_enter_and_arrow_key_navigation(num_cols: int = 4):
                         if (e.key === "Enter") {{
                             e.preventDefault();
                             e.stopPropagation();
-                            formatDecimalOnBlur(e.target);
+                            appendDotZeroIfNeeded(e.target);
                             targetIdx = i + 1;
                         }} else if (e.key === "ArrowDown") {{
                             e.preventDefault();
-                            formatDecimalOnBlur(e.target);
+                            appendDotZeroIfNeeded(e.target);
                             targetIdx = i + NUM_COLS;
                         }} else if (e.key === "ArrowUp") {{
                             e.preventDefault();
-                            formatDecimalOnBlur(e.target);
+                            appendDotZeroIfNeeded(e.target);
                             targetIdx = i - NUM_COLS;
                         }} else if (e.key === "ArrowRight") {{
                             const atEnd = e.target.selectionStart === e.target.value.length && e.target.selectionEnd === e.target.value.length;
                             if (atEnd || e.ctrlKey || e.altKey) {{
                                 e.preventDefault();
-                                formatDecimalOnBlur(e.target);
+                                appendDotZeroIfNeeded(e.target);
                                 targetIdx = i + 1;
                             }}
                         }} else if (e.key === "ArrowLeft") {{
                             const atStart = e.target.selectionStart === 0 && e.target.selectionEnd === 0;
                             if (atStart || e.ctrlKey || e.altKey) {{
                                 e.preventDefault();
-                                formatDecimalOnBlur(e.target);
+                                appendDotZeroIfNeeded(e.target);
                                 targetIdx = i - 1;
                             }}
                         }}
@@ -728,7 +731,7 @@ def show_opening_and_members_tab(members_df: pd.DataFrame, fee_rates_df: pd.Data
     total_rows = base_count + extra_cnt
 
     st.subheader("⚙️ මහා සභා මාසික ගාස්තුව, ගිණුම් ශේෂ සහ සාමාජික ආරම්භක දත්ත")
-    st.info("💡 `28772` වගේ දැම්මාම **`28772.00`** ලෙස දශම ස්ථාන 2 සමඟ සුරැකේ! **Enter** සහ **Arrow Keys (↑ ↓ ← →)** වලින් boxes අතර යන්නත් පුළුවන් — කිසිවක් මැකෙන්නේ නැහැ. අන්තිමටම **`💾 සියලුම දත්ත එකවර Google Sheet එකට Save කරන්න`** ඔබන්න.")
+    st.info("💡 දශම නැතුව දාන හැම වටිනාකමකම අගට **`.00`** (`28772` → `28772.00`) ඊළඟ box එකට යනකොටම වැටෙනවා! **Enter** සහ **Arrow Keys (↑ ↓ ← →)** වලින් boxes අතර යන්නත් පුළුවන් — කිසිවක් මැකෙන්නේ නැහැ. අන්තිමටම **`💾 සියලුම දත්ත එකවර Google Sheet එකට Save කරන්න`** ඔබන්න.")
 
     st.markdown('<div id="opening-grid-nav-marker"></div>', unsafe_allow_html=True)
 
