@@ -48,7 +48,11 @@ TX_COLS = [
 ]
 
 MEMBER_COLS = [
-    "Member_ID", "Name", "Opening_Paid", "Opening_Expected", "Start_Date"
+    "Member_ID", "Name", "Opening_Paid", "Start_Date"
+]
+
+FEE_RATE_COLS = [
+    "Effective_Month", "Monthly_Fee", "Target_Basis_Fee"
 ]
 
 OPENING_ACC_COLS = [
@@ -94,11 +98,40 @@ def _default_members_df():
             "Member_ID": f"M{i:02d}",
             "Name": f"සාමාජික {i:02d}",
             "Opening_Paid": 0.0,
-            "Opening_Expected": 0.0,
             "Start_Date": today_str
         }
         for i in range(1, 41)
     ])
+
+
+def _default_fee_rates_df():
+    curr_ym = str(date.today())[:7]
+    return pd.DataFrame([
+        {"Effective_Month": curr_ym, "Monthly_Fee": 300.0, "Target_Basis_Fee": 28700.0}
+    ])
+
+
+def _clean_fee_rates_df(fdf: pd.DataFrame) -> pd.DataFrame:
+    curr_ym = str(date.today())[:7]
+    if fdf is None or fdf.empty:
+        return _default_fee_rates_df()
+    df_f = fdf.dropna(how="all").copy()
+    if "Effective_Month" not in df_f.columns:
+        df_f["Effective_Month"] = curr_ym
+    if "Monthly_Fee" not in df_f.columns:
+        df_f["Monthly_Fee"] = 300.0
+    if "Target_Basis_Fee" not in df_f.columns:
+        df_f["Target_Basis_Fee"] = 0.0
+
+    df_f["Effective_Month"] = df_f["Effective_Month"].fillna(curr_ym).astype(str).str.strip().str[:7]
+    df_f = df_f[df_f["Effective_Month"].str.len() == 7].copy()
+    df_f["Monthly_Fee"] = pd.to_numeric(df_f["Monthly_Fee"], errors="coerce").fillna(300.0).round(2)
+    df_f["Target_Basis_Fee"] = pd.to_numeric(df_f["Target_Basis_Fee"], errors="coerce").fillna(0.0).round(2)
+    df_f = df_f[df_f["Monthly_Fee"] >= 0.0].copy()
+    if df_f.empty:
+        return _default_fee_rates_df()
+    df_f = df_f.drop_duplicates(subset=["Effective_Month"], keep="last").sort_values("Effective_Month").reset_index(drop=True)
+    return df_f[FEE_RATE_COLS]
 
 
 def _clean_members_df(mdf: pd.DataFrame) -> pd.DataFrame:
@@ -108,7 +141,7 @@ def _clean_members_df(mdf: pd.DataFrame) -> pd.DataFrame:
     df_c = mdf.dropna(how="all").copy()
     for col in MEMBER_COLS:
         if col not in df_c.columns:
-            if col in ("Opening_Paid", "Opening_Expected"):
+            if col == "Opening_Paid":
                 df_c[col] = 0.0
             elif col == "Start_Date":
                 df_c[col] = today_str
@@ -122,7 +155,6 @@ def _clean_members_df(mdf: pd.DataFrame) -> pd.DataFrame:
     df_c = df_c.drop_duplicates(subset=["Member_ID"], keep="first")
     df_c.loc[df_c["Name"] == "", "Name"] = df_c.loc[df_c["Name"] == "", "Member_ID"]
     df_c["Opening_Paid"] = pd.to_numeric(df_c["Opening_Paid"], errors="coerce").fillna(0.0).round(2)
-    df_c["Opening_Expected"] = pd.to_numeric(df_c["Opening_Expected"], errors="coerce").fillna(0.0).round(2)
     df_c["Start_Date"] = df_c["Start_Date"].fillna(today_str).astype(str).str.strip().apply(
         lambda x: x[:10] if len(x) >= 7 and x.lower() not in ("nan", "none", "") else today_str
     )
@@ -140,6 +172,15 @@ def load_members():
         return cleaned if not cleaned.empty else default_members
     except Exception:
         return default_members
+
+
+@st.cache_data(ttl=15)
+def load_fee_rates():
+    try:
+        fdf = conn.read(worksheet="Fee_Rates", ttl=0)
+        return _clean_fee_rates_df(fdf)
+    except Exception:
+        return _default_fee_rates_df()
 
 
 @st.cache_data(ttl=15)
@@ -183,33 +224,40 @@ def load_transactions():
         return pd.DataFrame(columns=TX_COLS + ["Date_Str"])
 
 
-def months_between(start_date_str: str, check_date_str: str) -> int:
+def previous_month_ym(ym: str) -> str:
     try:
-        sy, sm = map(int, start_date_str[:7].split("-"))
-        cy, cm = map(int, check_date_str[:7].split("-"))
-        diff = (cy - sy) * 12 + (cm - sm)
-        return max(0, diff)
+        y, m = map(int, ym[:7].split("-"))
+        m -= 1
+        if m < 1:
+            m = 12
+            y -= 1
+        return f"{y:04d}-{m:02d}"
     except Exception:
-        return 0
+        return ym[:7]
 
 
-def month_range_list(start_ym: str, end_ym: str) -> list:
-    try:
-        sy, sm = map(int, start_ym[:7].split("-"))
-        ey, em = map(int, end_ym[:7].split("-"))
-        if (sy > ey) or (sy == ey and sm > em):
-            return [end_ym[:7]]
-        out = []
-        y, m = sy, sm
-        while (y < ey) or (y == ey and m <= em):
-            out.append(f"{y:04d}-{m:02d}")
-            m += 1
-            if m > 12:
-                m = 1
-                y += 1
-        return out if out else [end_ym[:7]]
-    except Exception:
-        return [end_ym[:7]]
+def get_rate_for_month(ym: str, fee_rates_df: pd.DataFrame) -> float:
+    clean_r = _clean_fee_rates_df(fee_rates_df)
+    applicable = clean_r[clean_r["Effective_Month"] <= ym[:7]]
+    if not applicable.empty:
+        return float(applicable.iloc[-1]["Monthly_Fee"])
+    return float(clean_r.iloc[0]["Monthly_Fee"])
+
+
+def get_target_fee_for_month(ym: str, fee_rates_df: pd.DataFrame) -> float:
+    """
+    Return the target membership fee amount ('තිබිය යුතු සාමාජික මුදල') for a given month YYYY-MM.
+    Uses Target_Basis_Fee if set for that month/earlier; otherwise carries forward previous target + Monthly_Fee.
+    """
+    clean_r = _clean_fee_rates_df(fee_rates_df)
+    applicable = clean_r[clean_r["Effective_Month"] <= ym[:7]]
+    if not applicable.empty:
+        last_row = applicable.iloc[-1]
+        basis = float(last_row.get("Target_Basis_Fee", 0.0))
+        if basis > 0:
+            return round(basis, 2)
+        return round(float(last_row["Monthly_Fee"]), 2)
+    return round(float(clean_r.iloc[0]["Monthly_Fee"]), 2)
 
 
 def member_label_map(members_df: pd.DataFrame):
@@ -262,39 +310,59 @@ def parse_decimal_amount(raw_val: str):
         return None
 
 
-def build_member_summary_df(members_df: pd.DataFrame, df: pd.DataFrame, report_date_str: str, fee_rate: float) -> pd.DataFrame:
-    fee_tx = df[
+def build_monthly_member_ledger_df(members_df: pd.DataFrame, df: pd.DataFrame, target_ym: str, fee_rates_df: pd.DataFrame) -> pd.DataFrame:
+    """
+    Build the member ledger table matching the structure:
+    1) Previous month balance (ඔක්තෝම්බර් මාසය වන විට තිබෙන සාමාජික මුදල / Opening + prior months)
+    2) Target fee for selected month (නොවැම්බර් මාසයේ තිබිය යුතු මුළු සාමාජික මුදල)
+    3) Paid in selected month (සාමාජිකයින් ගෙවන ලද මුදල - entered separately)
+    4) Updated balance in selected month (නොවැම්බර් මාසය වන විට තිබෙන සාමාජික මුදල = Prev + Paid)
+    5) Surplus / Deficit (අතිරික්තය / ඌණතාවය = Updated - Target)
+    """
+    prev_ym = previous_month_ym(target_ym)
+    month_end_str = f"{target_ym}-31"
+    prev_month_end_str = f"{prev_ym}-31"
+
+    fee_tx_all = df[
         (df["Type"] == "ආදායම") &
         (df["Category"] == "මාසික සාමාජික මුදල්") &
-        (df["Date_Str"] <= report_date_str)
+        (df["Date_Str"] <= month_end_str)
     ] if not df.empty else pd.DataFrame()
 
+    target_fee_val = get_target_fee_for_month(target_ym, fee_rates_df)
+
+    col_prev_bal = f"{prev_ym} වන විට තිබෙන සාමාජික මුදල"
+    col_target_fee = f"{target_ym} මාසයේ තිබිය යුතු මුළු සාමාජික මුදල"
+    col_paid_now = "සාමාජිකයින් ගෙවන ලද මුදල"
+    col_curr_bal = f"{target_ym} වන විට තිබෙන සාමාජික මුදල"
+    col_diff = "අතිරික්තය / ඌණතාවය"
+
     rows = []
-    for _, mrow in members_df.iterrows():
+    for idx, mrow in members_df.iterrows():
         mid = str(mrow["Member_ID"]).strip()
         mname = str(mrow["Name"]).strip()
         open_paid = float(mrow.get("Opening_Paid", 0.0))
-        open_exp = float(mrow.get("Opening_Expected", 0.0))
-        start_dt = str(mrow.get("Start_Date", report_date_str))
 
-        m_tx = fee_tx[fee_tx["Member_ID"].astype(str).str.strip() == mid] if not fee_tx.empty else pd.DataFrame()
-        past_paid_sum = float(m_tx["Amount"].sum()) if not m_tx.empty else 0.0
-        total_paid = round(open_paid + past_paid_sum, 2)
+        m_tx = fee_tx_all[fee_tx_all["Member_ID"].astype(str).str.strip() == mid] if not fee_tx_all.empty else pd.DataFrame()
 
-        elapsed_m = months_between(start_dt, report_date_str)
-        expected_now = round(open_exp + (elapsed_m * fee_rate), 2)
-        diff = round(total_paid - expected_now, 2)
+        prior_paid = float(m_tx[m_tx["Date_Str"] <= prev_month_end_str]["Amount"].sum()) if not m_tx.empty else 0.0
+        paid_in_month = float(m_tx[m_tx["Month_Key"] == target_ym]["Amount"].sum()) if not m_tx.empty else 0.0
+
+        prev_bal = round(open_paid + prior_paid, 2)
+        curr_bal = round(prev_bal + paid_in_month, 2)
+        diff = round(curr_bal - target_fee_val, 2)
 
         rows.append({
+            "අනු අංකය": idx + 1,
             "සාමාජික අංකය": mid,
-            "නම": mname,
-            "ආරම්භක දුන් මුදල": open_paid,
-            "පසුගිය මාස එකතුව": past_paid_sum,
-            "මුළු දී ඇති මුදල": total_paid,
-            "දිනය වන විට තිබිය යුතු මුදල": expected_now,
-            "හිඟ මුදල": abs(diff) if diff < 0 else 0.0,
-            "ඉතිරි මුදල": diff if diff > 0 else 0.0
+            "සාමාජිකයාගේ නම": mname,
+            col_prev_bal: prev_bal,
+            col_target_fee: target_fee_val,
+            col_paid_now: round(paid_in_month, 2),
+            col_curr_bal: curr_bal,
+            col_diff: diff
         })
+
     return pd.DataFrame(rows)
 
 
@@ -342,104 +410,116 @@ def build_balance_sheet_df(df: pd.DataFrame, opening_acc_df: pd.DataFrame):
     return bs_df, cash_open, bank_open, total_assets
 
 
+def show_dashboard_overview(members_df: pd.DataFrame, df: pd.DataFrame, fee_rates_df: pd.DataFrame, opening_acc_df: pd.DataFrame):
+    curr_ym = str(date.today())[:7]
+    active_monthly_rate = get_rate_for_month(curr_ym, fee_rates_df)
+    ledger_df = build_monthly_member_ledger_df(members_df, df, curr_ym, fee_rates_df)
+
+    col_prev_bal = f"{previous_month_ym(curr_ym)} වන විට තිබෙන සාමාජික මුදල"
+    col_target_fee = f"{curr_ym} මාසයේ තිබිය යුතු මුළු සාමාජික මුදල"
+    col_paid_now = "සාමාජිකයින් ගෙවන ලද මුදල"
+    col_curr_bal = f"{curr_ym} වන විට තිබෙන සාමාජික මුදල"
+    col_diff = "අතිරික්තය / ඌණතාවය"
+
+    tot_prev = round(float(ledger_df[col_prev_bal].sum()), 2) if not ledger_df.empty else 0.0
+    tot_target = round(float(ledger_df[col_target_fee].sum()), 2) if not ledger_df.empty else 0.0
+    tot_paid_m = round(float(ledger_df[col_paid_now].sum()), 2) if not ledger_df.empty else 0.0
+    tot_curr = round(float(ledger_df[col_curr_bal].sum()), 2) if not ledger_df.empty else 0.0
+    tot_diff = round(float(ledger_df[col_diff].sum()), 2) if not ledger_df.empty else 0.0
+
+    _, _, _, total_assets = build_balance_sheet_df(df, opening_acc_df)
+
+    st.markdown(f"### 📌 Dashboard ({curr_ym} — මාසික ගාස්තුව: රු. {active_monthly_rate:,.2f})")
+    d1, d2, d3, d4, d5 = st.columns(5)
+    d1.metric("කලින් මාසය වන විට මුදල", f"රු. {tot_prev:,.2f}")
+    d2.metric("මාසයේ තිබිය යුතු මුළු මුදල", f"රු. {tot_target:,.2f}")
+    d3.metric("ගෙවන ලද මුදල", f"රු. {tot_paid_m:,.2f}")
+    d4.metric("වත්මන් මාසය වන විට මුදල", f"රු. {tot_curr:,.2f}")
+    d5.metric("අතිරික්තය / ඌණතාවය", f"රු. {tot_diff:,.2f}")
+
+    st.caption(f"• මහා සභාවෙන් වෙනස් කරනකම් මාසික සාමාජික මුදල (රු. {active_monthly_rate:,.2f}) ස්වයංක්‍රීයව එකතු වේ • සමිතියේ මුළු වත්කම් / අරමුදල: **රු. {total_assets:,.2f}**")
+
+
 @st.fragment
-def show_entry_form(members_df: pd.DataFrame):
+def show_entry_form(members_df: pd.DataFrame, fee_rates_df: pd.DataFrame):
     all_options, member_only_options, _, label_to_id = member_label_map(members_df)
 
-    st.subheader("1️⃣ සාමාජිකයින් මාසපතා දෙන මුදල් ඇතුළත් කිරීම (වෙනම පෝරමය)")
+    st.subheader("1️⃣ සාමාජිකයින් සමිතියේදී ගෙවන මුදල වෙනම ඇතුළත් කිරීම")
 
-    c_f1, c_f2, c_f3 = st.columns(3)
+    c_f1, c_f2 = st.columns(2)
     with c_f1:
-        check_date = st.date_input("ගණනය කරන / ගෙවන දිනය", value=date.today(), key="mem_fee_date")
+        check_date = st.date_input("ගෙවන දිනය", value=date.today(), key="mem_fee_date")
     with c_f2:
-        monthly_fee_rate = st.number_input(
-            "වත්මන් මාසික සාමාජික ගාස්තුව (රු.)",
-            min_value=0.0,
-            value=300.0,
-            step=0.01,
-            format="%.2f",
-            key="mem_fee_rate_num"
-        )
-    with c_f3:
         sel_mem_lbl = st.selectbox("සාමාජික අංකය සහ නම", member_only_options, key="mem_fee_member")
 
     default_mid = label_to_id[member_only_options[0]]
     sel_mid = label_to_id.get(sel_mem_lbl, default_mid)
 
+    ym_now = str(check_date)[:7]
+    active_monthly_rate = get_rate_for_month(ym_now, fee_rates_df)
+    target_fee_val = get_target_fee_for_month(ym_now, fee_rates_df)
+
     tx_curr = load_transactions()
     fee_tx = tx_curr[
         (tx_curr["Member_ID"].astype(str).str.strip() == sel_mid) &
         (tx_curr["Type"] == "ආදායම") &
-        (tx_curr["Category"] == "මාසික සාමාජික මුදල්")
+        (tx_curr["Category"] == "මාසික සාමාජික මුදල්") &
+        (tx_curr["Date_Str"] <= str(check_date))
     ] if not tx_curr.empty else pd.DataFrame()
 
     matched_rows = members_df[members_df["Member_ID"].astype(str).str.strip() == sel_mid]
     mrow = matched_rows.iloc[0] if not matched_rows.empty else _default_members_df().iloc[0]
 
     open_paid = float(mrow.get("Opening_Paid", 0.0))
-    open_exp = float(mrow.get("Opening_Expected", 0.0))
-    start_dt = str(mrow.get("Start_Date", str(check_date)))
-
-    past_months_paid_sum = float(fee_tx["Amount"].sum()) if not fee_tx.empty else 0.0
-    total_given_now = round(open_paid + past_months_paid_sum, 2)
-
-    elapsed_m = months_between(start_dt, str(check_date))
-    expected_as_of_date = round(open_exp + (elapsed_m * monthly_fee_rate), 2)
-    diff_now = round(total_given_now - expected_as_of_date, 2)
+    tx_paid_sum = float(fee_tx["Amount"].sum()) if not fee_tx.empty else 0.0
+    member_total_now = round(open_paid + tx_paid_sum, 2)
+    diff_now = round(member_total_now - target_fee_val, 2)
 
     m1, m2, m3 = st.columns(3)
-    m1.metric(
-        f"{check_date} වන විට තිබිය යුතු මුදල (මාසපතා හරියට ගෙවූවා නම්)",
-        f"රු. {expected_as_of_date:,.2f}",
-        help=f"ආරම්භක ශේෂය රු. {open_exp:,.2f} + ({start_dt[:7]} සිට {str(check_date)[:7]} දක්වා මාස {elapsed_m} × රු. {monthly_fee_rate:,.2f})"
-    )
-    m2.metric(
-        "දැනට සාමාජිකයා දීලා තියෙන මුළු මුදල (ආරම්භක + පසුගිය මාස එකතුව)",
-        f"රු. {total_given_now:,.2f}",
-        help=f"ආරම්භක ගෙවූ ශේෂය රු. {open_paid:,.2f} + පසුගිය මාස එකතුව රු. {past_months_paid_sum:,.2f}"
-    )
+    m1.metric(f"{ym_now} තිබිය යුතු මුළු මුදල", f"රු. {target_fee_val:,.2f}")
+    m2.metric("සාමාජිකයාගේ දැනට ඇති මුදල", f"රු. {member_total_now:,.2f}")
     if diff_now >= 0:
-        m3.metric("ඉතිරි (අතිරික්ත) මුදල", f"රු. {diff_now:,.2f}")
+        m3.metric("අතිරික්තය (+)", f"රු. {diff_now:,.2f}")
     else:
-        m3.metric("හිඟ මුදල", f"රු. {abs(diff_now):,.2f}")
+        m3.metric("ඌණතාවය / හිඟය (-)", f"රු. {diff_now:,.2f}")
 
     with st.form("member_fee_form", clear_on_submit=False):
         c_p1, c_p2, c_p3 = st.columns([2, 2, 3])
         with c_p1:
             fee_amount_raw = st.text_input(
-                "අද ගෙවන සාමාජික මුදල (සත සමඟ — උදා: 300.00 හෝ 300.50)",
-                value=f"{float(monthly_fee_rate):.2f}"
+                f"සාමාජිකයා ගෙවන මුදල (මාසික ගාස්තුව: රු. {active_monthly_rate:,.2f})",
+                value=f"{active_monthly_rate:.2f}"
             )
         with c_p2:
             fee_mode = st.radio("ගෙවීම් ක්‍රමය", ["අතේ මුදල්", "බැංකු ගිණුම"], horizontal=True)
         with c_p3:
-            fee_note = st.text_input("සටහන (අවශ්‍ය නම්)", placeholder="උදා: දෙසැම්බර් මාසික මුදල්")
+            fee_note = st.text_input("සටහන (අවශ්‍ය නම්)", placeholder="උදා: නොවැම්බර් මාසික මුදල්")
 
-        submitted_fee = st.form_submit_button("✅ සාමාජික මුදල ඇතුළත් කරන්න (Save Member Fee)", type="primary", use_container_width=True)
+        submitted_fee = st.form_submit_button("✅ සාමාජික ගෙවීම ඇතුළත් කරන්න (Save Payment)", type="primary", use_container_width=True)
 
     if submitted_fee:
         fee_amount_now = parse_decimal_amount(fee_amount_raw)
-        if fee_amount_now is None or fee_amount_now <= 0:
-            st.error("කරුණාකර 0 ට වැඩි වලංගු මුදලක් ඇතුළත් කරන්න (උදා: 300.00 හෝ 300.50).")
+        if fee_amount_now is None or fee_amount_now < 0:
+            st.error("කරුණාකර වලංගු මුදලක් ඇතුළත් කරන්න (උදා: 300.00 හෝ 300.50).")
         else:
             existing_df = load_transactions()[TX_COLS]
             next_id = 1 if existing_df.empty else int(pd.to_numeric(existing_df["ID"], errors="coerce").max() or 0) + 1
             new_row = pd.DataFrame([{
                 "ID": next_id,
                 "Date": str(check_date),
-                "Month_Key": str(check_date)[:7],
+                "Month_Key": ym_now,
                 "Type": "ආදායම",
                 "Category": "මාසික සාමාජික මුදල්",
                 "Member_ID": sel_mid,
                 "Custom_Item": "",
-                "Description": fee_note.strip() if fee_note.strip() else f"{str(check_date)[:7]} මාසික සාමාජික මුදල්",
+                "Description": fee_note.strip() if fee_note.strip() else f"{ym_now} සාමාජික ගෙවීම",
                 "Payment_Mode": fee_mode,
                 "Amount": float(fee_amount_now)
             }])
             updated_df = pd.concat([existing_df, new_row], ignore_index=True)
             conn.update(worksheet="Transactions", data=updated_df)
             st.cache_data.clear()
-            st.success(f"{sel_mem_lbl} ගේ රු. {fee_amount_now:,.2f} සාර්ථකව ඇතුළත් විය!")
+            st.success(f"{sel_mem_lbl} ගේ රු. {fee_amount_now:,.2f} ගෙවීම සාර්ථකව ඇතුළත් විය!")
 
     st.divider()
 
@@ -515,18 +595,19 @@ def _sync_quick_opening_fields_for_member(mid: str):
         st.session_state["q_open_name"] = str(mrow.get("Name", mid))
         st.session_state["q_open_sdate"] = str(mrow.get("Start_Date", str(date.today())))
         st.session_state["q_open_paid"] = f"{float(mrow.get('Opening_Paid', 0.0)):.2f}"
-        st.session_state["q_open_exp"] = f"{float(mrow.get('Opening_Expected', 0.0)):.2f}"
     else:
         st.session_state["q_open_name"] = mid
         st.session_state["q_open_sdate"] = str(date.today())
         st.session_state["q_open_paid"] = "0.00"
-        st.session_state["q_open_exp"] = "0.00"
 
 
 @st.fragment
-def show_opening_and_members_tab(members_df: pd.DataFrame, opening_acc_df: pd.DataFrame):
+def show_opening_and_members_tab(members_df: pd.DataFrame, fee_rates_df: pd.DataFrame, opening_acc_df: pd.DataFrame):
     if "opening_draft_df" not in st.session_state:
         st.session_state["opening_draft_df"] = _clean_members_df(members_df).copy()
+
+    if "fee_rates_draft_df" not in st.session_state:
+        st.session_state["fee_rates_draft_df"] = _clean_fee_rates_df(fee_rates_df).copy()
 
     if "acc_draft_df" not in st.session_state:
         st.session_state["acc_draft_df"] = opening_acc_df.copy()
@@ -547,11 +628,39 @@ def show_opening_and_members_tab(members_df: pd.DataFrame, opening_acc_df: pd.Da
         chosen_mid = label_to_id.get(chosen_lbl, default_mid)
         _sync_quick_opening_fields_for_member(chosen_mid)
 
-    st.subheader("⚙️ හැම ගිණුමකටම සහ සාමාජිකයින්ට ආරම්භක ශේෂ (Opening Balances) ඇතුළත් කිරීම")
-    st.info("💡 ඔබ ඇතුළත් කරන ආරම්භක ශේෂ Draft එකේ රැඳෙනවා — එය auto clear වෙන්නේ නැහැ. සියල්ල දැමූ පසු **Google Sheet එකට Save කරන්න** බොත්තම ඔබන්න.")
+    st.subheader("⚙️ මහා සභා මාසික ගාස්තුව, ගිණුම් ශේෂ සහ සාමාජික ආරම්භක දත්ත")
 
-    # 1. Opening Accounts Draft
-    st.markdown("#### 1. සමිතියේ ගිණුම්වල ආරම්භක ශේෂ")
+    # 1. General Meeting Monthly Fee & Target Schedule
+    st.markdown("#### 1. මහා සභාවෙන් තීරණය කරන මාසික සාමාජික ගාස්තුව සහ මාසයේ තිබිය යුතු මුදල")
+    st.caption(
+        "• මහා සභාවෙන් වෙනස් කරනකම් `Monthly_Fee` (මාසික සාමාජික ගාස්තුව) ස්වයංක්‍රීයව එකතු වේ.\n"
+        "• `Target_Basis_Fee` මගින් එම මාසයේ 'තිබිය යුතු මුළු සාමාජික මුදල' (උදා: `28700.00`) සකසන්න; මහා සභාවෙන් වෙනස් කළොත් අලුත් මාසය (`YYYY-MM`) එක් කර Save කරන්න."
+    )
+    edited_rates = st.data_editor(
+        st.session_state["fee_rates_draft_df"],
+        use_container_width=True,
+        hide_index=True,
+        num_rows="dynamic",
+        key="fee_rates_editor_draft",
+        column_config={
+            "Effective_Month": st.column_config.TextColumn("මාසය (YYYY-MM)"),
+            "Monthly_Fee": st.column_config.NumberColumn("මාසික සාමාජික මුදල (රු.)", min_value=0.0, step=0.01, format="%.2f"),
+            "Target_Basis_Fee": st.column_config.NumberColumn("මාසයේ තිබිය යුතු මුළු මුදල (රු.)", min_value=0.0, step=0.01, format="%.2f")
+        }
+    )
+    st.session_state["fee_rates_draft_df"] = edited_rates.copy()
+
+    if st.button("💾 මාසික ගාස්තු සටහන Save කරන්න", key="save_fee_rates_btn"):
+        cleaned_rates = _clean_fee_rates_df(st.session_state["fee_rates_draft_df"])
+        conn.update(worksheet="Fee_Rates", data=cleaned_rates[FEE_RATE_COLS])
+        st.cache_data.clear()
+        st.session_state["fee_rates_draft_df"] = cleaned_rates.copy()
+        st.success("මාසික ගාස්තු සටහන සාර්ථකව Save විය!")
+
+    st.divider()
+
+    # 2. Opening Accounts Draft
+    st.markdown("#### 2. සමිතියේ ගිණුම්වල ආරම්භක ශේෂ")
     edited_acc = st.data_editor(
         st.session_state["acc_draft_df"],
         use_container_width=True,
@@ -575,8 +684,8 @@ def show_opening_and_members_tab(members_df: pd.DataFrame, opening_acc_df: pd.Da
 
     st.divider()
 
-    # 2. Quick Member Opening Selector OUTSIDE form so switching member updates details immediately
-    st.markdown("#### 2. සාමාජිකයින්ගේ ආරම්භක ශේෂ පහසුවෙන් ඇතුළත් කිරීම (Draft)")
+    # 3. Quick Member Opening Form
+    st.markdown("#### 3. සාමාජිකයින්ගේ ආරම්භක මුදල සහ නම ඇතුළත් කිරීම (Draft)")
     st.selectbox(
         "සාමාජිකයා තෝරන්න (තෝරපු සැණින් අදාළ නම සහ විස්තර පහළින් පෙන්වයි)",
         member_only_options,
@@ -586,21 +695,20 @@ def show_opening_and_members_tab(members_df: pd.DataFrame, opening_acc_df: pd.Da
     q_mid = label_to_id.get(st.session_state["q_open_member_sel"], default_mid)
 
     with st.form("quick_member_opening_form", clear_on_submit=False):
-        q1, q2 = st.columns(2)
+        q1, q2, q3 = st.columns(3)
         with q1:
             q_name = st.text_input("සාමාජිකයාගේ නම", key="q_open_name")
-            q_sdate = st.text_input("ආරම්භක දිනය (YYYY-MM-DD)", key="q_open_sdate")
         with q2:
-            q_paid_raw = st.text_input("ආරම්භක දුන් මුදල (රු. — සත සමඟ)", key="q_open_paid")
-            q_exp_raw = st.text_input("ආරම්භක තිබිය යුතු මුදල (රු. — සත සමඟ)", key="q_open_exp")
+            q_sdate = st.text_input("ආරම්භක දිනය (YYYY-MM-DD)", key="q_open_sdate")
+        with q3:
+            q_paid_raw = st.text_input("ආරම්භක සාමාජික මුදල (රු. — සත සමඟ)", key="q_open_paid")
 
-        q_add_btn = st.form_submit_button("➕ මෙම සාමාජිකයාගේ ආරම්භක ශේෂ Draft එකට යොදන්න", use_container_width=True)
+        q_add_btn = st.form_submit_button("➕ මෙම සාමාජිකයාගේ විස්තර Draft එකට යොදන්න", use_container_width=True)
 
     if q_add_btn:
         p_val = parse_decimal_amount(q_paid_raw)
-        e_val = parse_decimal_amount(q_exp_raw)
-        if p_val is None or p_val < 0 or e_val is None or e_val < 0:
-            st.error("කරුණාකර වලංගු මුදල් අගයන් ඇතුළත් කරන්න (උදා: 0.00 හෝ 1200.50).")
+        if p_val is None or p_val < 0:
+            st.error("කරුණාකර වලංගු මුදල් අගයක් ඇතුළත් කරන්න (උදා: 0.00 හෝ 28607.00).")
         else:
             d_copy = st.session_state["opening_draft_df"].copy()
             mask = d_copy["Member_ID"].astype(str).str.strip() == q_mid
@@ -609,26 +717,20 @@ def show_opening_and_members_tab(members_df: pd.DataFrame, opening_acc_df: pd.Da
             if mask.any():
                 d_copy.loc[mask, "Name"] = clean_name
                 d_copy.loc[mask, "Opening_Paid"] = float(p_val)
-                d_copy.loc[mask, "Opening_Expected"] = float(e_val)
                 d_copy.loc[mask, "Start_Date"] = clean_sdate
             else:
                 new_m = pd.DataFrame([{
                     "Member_ID": q_mid,
                     "Name": clean_name,
                     "Opening_Paid": float(p_val),
-                    "Opening_Expected": float(e_val),
                     "Start_Date": clean_sdate
                 }])
                 d_copy = pd.concat([d_copy, new_m], ignore_index=True)
             st.session_state["opening_draft_df"] = _clean_members_df(d_copy)
-            st.success(f"{q_mid} ({clean_name}) ගේ ආරම්භක ශේෂ Draft එකේ Update විය! (Google Sheet එකට Save කිරීමට පහළ Save බොත්තම ඔබන්න)")
+            st.success(f"{q_mid} ({clean_name}) ගේ විස්තර Draft එකේ Update විය! (Google Sheet එකට Save කිරීමට පහළ Save බොත්තම ඔබන්න)")
 
-    # 3. Full Table Editor backed by Draft Session State
-    st.markdown("#### 3. සම්පූර්ණ සාමාජික ලැයිස්තුව (එකතු කිරීම / වෙනස් කිරීම / අයින් කිරීම)")
-    st.caption(
-        "• වගුවේ ඕනෑම තැනක edit කළාට Draft එකේ රැඳෙනවා.\n"
-        "• අලුත් සාමාජිකයෙක් එක් කරන්න පහළින් `+` ඔබන්න (උදා: `M41`)."
-    )
+    # 4. Full Member Table Editor (Draft)
+    st.markdown("#### 4. සම්පූර්ණ සාමාජික ලැයිස්තුව (එකතු කිරීම / වෙනස් කිරීම / අයින් කිරීම)")
     edited_members = st.data_editor(
         st.session_state["opening_draft_df"],
         use_container_width=True,
@@ -638,8 +740,7 @@ def show_opening_and_members_tab(members_df: pd.DataFrame, opening_acc_df: pd.Da
         column_config={
             "Member_ID": st.column_config.TextColumn("සාමාජික අංකය"),
             "Name": st.column_config.TextColumn("සාමාජිකයාගේ නම"),
-            "Opening_Paid": st.column_config.NumberColumn("ආරම්භක දුන් මුදල (රු.)", min_value=0.0, step=0.01, format="%.2f"),
-            "Opening_Expected": st.column_config.NumberColumn("ආරම්භක තිබිය යුතු මුදල (රු.)", min_value=0.0, step=0.01, format="%.2f"),
+            "Opening_Paid": st.column_config.NumberColumn("ආරම්භක මුදල (රු.)", min_value=0.0, step=0.01, format="%.2f"),
             "Start_Date": st.column_config.TextColumn("ආරම්භක දිනය (YYYY-MM-DD)")
         }
     )
@@ -647,7 +748,7 @@ def show_opening_and_members_tab(members_df: pd.DataFrame, opening_acc_df: pd.Da
 
     s_col1, s_col2 = st.columns([3, 1])
     with s_col1:
-        if st.button("💾 සියලු සාමාජික ආරම්භක ශේෂ Google Sheet එකට Save කරන්න", type="primary", use_container_width=True):
+        if st.button("💾 සියලු සාමාජික දත්ත Google Sheet එකට Save කරන්න", type="primary", use_container_width=True):
             cleaned_to_save = _clean_members_df(st.session_state["opening_draft_df"])
             if cleaned_to_save.empty:
                 st.error("අවම වශයෙන් එක් සාමාජිකයෙකුවත් තිබිය යුතුයි.")
@@ -656,7 +757,7 @@ def show_opening_and_members_tab(members_df: pd.DataFrame, opening_acc_df: pd.Da
                 st.cache_data.clear()
                 st.session_state["opening_draft_df"] = cleaned_to_save.copy()
                 _sync_quick_opening_fields_for_member(q_mid)
-                st.success("සියලු සාමාජික ආරම්භක ශේෂ Google Sheet එකේ සාර්ථකව Save විය!")
+                st.success("සියලු සාමාජික දත්ත Google Sheet එකේ සාර්ථකව Save විය!")
     with s_col2:
         if st.button("↩️ Draft Reset කරන්න", use_container_width=True):
             st.session_state["opening_draft_df"] = _clean_members_df(load_members()).copy()
@@ -678,20 +779,24 @@ def show_opening_and_members_tab(members_df: pd.DataFrame, opening_acc_df: pd.Da
 
 
 members_df = load_members()
+fee_rates_df = load_fee_rates()
 opening_acc_df = load_opening_accounts()
 query_params = st.query_params
 is_form_only = query_params.get("mode") == "form"
 
 if is_form_only:
     show_header("📒 සමිති දත්ත ඇතුළත් කිරීමේ පෝරමය")
-    show_entry_form(members_df)
+    show_entry_form(members_df, fee_rates_df)
 else:
     show_header("🏛️ සමිති ගිණුම් කළමනාකරණ පද්ධතිය")
 
+    df = load_transactions()
+    show_dashboard_overview(members_df, df, fee_rates_df, opening_acc_df)
+
     tabs = st.tabs([
         "📝 දත්ත ඇතුළත් කිරීම",
-        "👥 සාමාජික ශේෂ / හිඟ (මාසික)",
-        "⚙️ ආරම්භක ශේෂ (Opening Balances)",
+        "👥 සාමාජික ශේෂ / අතිරික්ත / ඌණතාවය",
+        "⚙️ මාසික ගාස්තු හා ආරම්භක ශේෂ",
         "📖 මුදල් පොත",
         "📊 ආදායම් / වියදම් ගිණුම",
         "⚖️ වාර්ෂික Balance Sheet",
@@ -699,7 +804,6 @@ else:
         "🔗 WhatsApp ලින්ක්"
     ])
 
-    df = load_transactions()
     _, _, id_to_label, _ = member_label_map(members_df)
     if not df.empty:
         df["Member_Display"] = df["Member_ID"].map(lambda x: id_to_label.get(str(x).strip(), str(x)))
@@ -709,48 +813,51 @@ else:
         )
 
     with tabs[0]:
-        show_entry_form(members_df)
+        show_entry_form(members_df, fee_rates_df)
 
     with tabs[1]:
-        st.subheader("👥 සාමාජිකයින්ගේ තිබිය යුතු මුදල, දී ඇති මුදල සහ හිඟ/ඉතිරි වාර්තාව")
-        c_r1, c_r2 = st.columns(2)
-        with c_r1:
-            report_date = st.date_input("වාර්තාව බලන දිනය", value=date.today(), key="rep_date")
-        with c_r2:
-            rep_fee_rate = st.number_input("මාසික සාමාජික ගාස්තුව (රු.)", min_value=0.0, value=300.0, step=0.01, format="%.2f", key="rep_fee")
+        st.subheader("👥 සාමාජිකයින්ගේ තිබිය යුතු මුදල, ගෙවූ මුදල සහ අතිරික්තය / ඌණතාවය")
+        sel_ym = st.text_input("මාසය තෝරන්න (YYYY-MM)", value=str(date.today())[:7], key="ledger_ym_input")[:7]
+        if len(sel_ym) != 7 or "-" not in sel_ym:
+            sel_ym = str(date.today())[:7]
 
-        sum_df = build_member_summary_df(members_df, df, str(report_date), rep_fee_rate)
-        c1, c2, c3 = st.columns(3)
-        c1.metric("මුළු තිබිය යුතු සාමාජික මුදල", f"රු. {sum_df['දිනය වන විට තිබිය යුතු මුදල'].sum():,.2f}")
-        c2.metric("මුළු දී ඇති සාමාජික මුදල", f"රු. {sum_df['මුළු දී ඇති මුදල'].sum():,.2f}")
-        c3.metric("මුළු හිඟ මුදල", f"රු. {sum_df['හිඟ මුදල'].sum():,.2f}")
+        ledger_df = build_monthly_member_ledger_df(members_df, df, sel_ym, fee_rates_df)
+        prev_ym_lbl = previous_month_ym(sel_ym)
+        c_prev = f"{prev_ym_lbl} වන විට තිබෙන සාමාජික මුදල"
+        c_targ = f"{sel_ym} මාසයේ තිබිය යුතු මුළු සාමාජික මුදල"
+        c_paid = "සාමාජිකයින් ගෙවන ලද මුදල"
+        c_curr = f"{sel_ym} වන විට තිබෙන සාමාජික මුදල"
+        c_diff = "අතිරික්තය / ඌණතාවය"
 
-        st.markdown("### සාමාජිකයාගෙන් සාමාජිකයාට සාරාංශය")
-        st.dataframe(sum_df, use_container_width=True, hide_index=True)
+        t_prev = round(float(ledger_df[c_prev].sum()), 2) if not ledger_df.empty else 0.0
+        t_targ = round(float(ledger_df[c_targ].sum()), 2) if not ledger_df.empty else 0.0
+        t_paid = round(float(ledger_df[c_paid].sum()), 2) if not ledger_df.empty else 0.0
+        t_curr = round(float(ledger_df[c_curr].sum()), 2) if not ledger_df.empty else 0.0
+        t_diff = round(float(ledger_df[c_diff].sum()), 2) if not ledger_df.empty else 0.0
 
-        fee_tx = df[
-            (df["Type"] == "ආදායම") &
-            (df["Category"] == "මාසික සාමාජික මුදල්") &
-            (df["Date_Str"] <= str(report_date))
-        ] if not df.empty else pd.DataFrame()
-        earliest_ym = members_df["Start_Date"].min()[:7] if not members_df.empty else str(report_date)[:7]
-        m_list = month_range_list(earliest_ym, str(report_date)[:7])
-        month_matrix_rows = []
-        for _, mrow in members_df.iterrows():
-            mid = str(mrow["Member_ID"]).strip()
-            mname = str(mrow["Name"]).strip()
-            open_paid = float(mrow.get("Opening_Paid", 0.0))
-            m_tx = fee_tx[fee_tx["Member_ID"].astype(str).str.strip() == mid] if not fee_tx.empty else pd.DataFrame()
-            row_m = {"සාමාජිකයා": f"{mid} - {mname}", "ආරම්භක ශේෂය": open_paid}
-            for ym in m_list:
-                row_m[ym] = round(float(m_tx[m_tx["Month_Key"] == ym]["Amount"].sum()), 2) if not m_tx.empty else 0.0
-            month_matrix_rows.append(row_m)
+        s1, s2, s3, s4, s5 = st.columns(5)
+        s1.metric(f"{prev_ym_lbl} මුදල", f"රු. {t_prev:,.2f}")
+        s2.metric(f"{sel_ym} තිබිය යුතු මුදල", f"රු. {t_targ:,.2f}")
+        s3.metric("ගෙවන ලද මුදල", f"රු. {t_paid:,.2f}")
+        s4.metric(f"{sel_ym} වන විට මුදල", f"රු. {t_curr:,.2f}")
+        s5.metric("අතිරික්තය / ඌණතාවය", f"රු. {t_diff:,.2f}")
 
-        st.markdown("### මාසයෙන් මාසයට ලැබුණු සාමාජික මුදල් (වෙන වෙනම)")
-        st.dataframe(pd.DataFrame(month_matrix_rows), use_container_width=True, hide_index=True)
+        st.dataframe(ledger_df, use_container_width=True, hide_index=True)
+
+        total_row = pd.DataFrame([{
+            "අනු අංකය": "",
+            "සාමාජික අංකය": "",
+            "සාමාජිකයාගේ නම": "එකතුව",
+            c_prev: t_prev,
+            c_targ: t_targ,
+            c_paid: t_paid,
+            c_curr: t_curr,
+            c_diff: t_diff
+        }])
+        st.dataframe(total_row, use_container_width=True, hide_index=True)
 
     with tabs[2]:
-        show_opening_and_members_tab(members_df, opening_acc_df)
+        show_opening_and_members_tab(members_df, fee_rates_df, opening_acc_df)
 
     with tabs[3]:
         st.subheader("📖 මුදල් පොත (Cash Book)")
@@ -821,11 +928,9 @@ else:
 
     with tabs[6]:
         st.subheader("🖨️ සියලුම ගිණුම් එකට Print කිරීමේ පිටුව")
-        p_col1, p_col2 = st.columns([2, 2])
-        with p_col1:
-            p_date = st.date_input("වාර්තා දිනය", value=date.today(), key="print_rep_date")
-        with p_col2:
-            p_fee = st.number_input("මාසික සාමාජික ගාස්තුව (රු.)", min_value=0.0, value=300.0, step=0.01, format="%.2f", key="print_fee_rate")
+        p_ym = st.text_input("වාර්තා මාසය (YYYY-MM)", value=str(date.today())[:7], key="print_ym_input")[:7]
+        if len(p_ym) != 7 or "-" not in p_ym:
+            p_ym = str(date.today())[:7]
 
         st.markdown(
             """
@@ -838,7 +943,7 @@ else:
             unsafe_allow_html=True
         )
 
-        st.markdown(f"### සමිති ගිණුම් වාර්තාව — දිනය: {p_date}")
+        st.markdown(f"### සමිති ගිණුම් වාර්තාව — මාසය: {p_ym}")
         st.divider()
 
         st.markdown("#### 1. ආදායම් හා වියදම් ගිණුම")
@@ -881,8 +986,8 @@ else:
 
         st.divider()
 
-        st.markdown("#### 4. සාමාජික ශේෂ / හිඟ වාර්තාව")
-        p_mem_sum = build_member_summary_df(members_df, df, str(p_date), p_fee)
+        st.markdown("#### 4. සාමාජික ශේෂ / අතිරික්ත / ඌණතා වාර්තාව")
+        p_mem_sum = build_monthly_member_ledger_df(members_df, df, p_ym, fee_rates_df)
         st.dataframe(p_mem_sum, use_container_width=True, hide_index=True)
 
     with tabs[7]:
@@ -892,6 +997,6 @@ else:
     st.divider()
     if st.button("🔄 දත්ත නැවත පූරණය කරන්න"):
         st.cache_data.clear()
-        for k in ("opening_draft_df", "acc_draft_df", "q_open_member_sel", "q_open_name", "q_open_sdate", "q_open_paid", "q_open_exp"):
+        for k in ("opening_draft_df", "fee_rates_draft_df", "acc_draft_df", "q_open_member_sel", "q_open_name", "q_open_sdate", "q_open_paid"):
             st.session_state.pop(k, None)
         st.rerun()
