@@ -20,6 +20,10 @@ st.markdown(
     """
     <style>
     @media print {
+        @page {
+            size: A4 landscape;
+            margin: 8mm;
+        }
         [data-testid="stSidebar"],
         [data-testid="stHeader"],
         [data-testid="stToolbar"],
@@ -32,10 +36,72 @@ st.markdown(
             display: none !important;
         }
         .main .block-container {
-            padding-top: 0.5rem !important;
-            padding-bottom: 0.5rem !important;
+            padding-top: 0.25rem !important;
+            padding-bottom: 0.25rem !important;
             max-width: 100% !important;
         }
+    }
+
+    .a4-summary-wrap {
+        width: 100%;
+        overflow-x: auto;
+        background: #ffffff;
+        padding: 6px;
+        border: 1px solid #666;
+    }
+    .a4-summary-table {
+        width: 100%;
+        border-collapse: collapse;
+        font-size: 11px;
+        line-height: 1.25;
+        color: #000000;
+    }
+    .a4-summary-table th {
+        background-color: #b8cce4;
+        color: #000000;
+        font-weight: 700;
+        border: 1px solid #4a4a4a;
+        padding: 5px 4px;
+        text-align: center;
+        vertical-align: middle;
+    }
+    .a4-summary-table td {
+        border: 1px solid #5a5a5a;
+        padding: 4px 5px;
+        vertical-align: middle;
+    }
+    .a4-summary-table tr:nth-child(even) td {
+        background-color: #f9fbff;
+    }
+    .a4-summary-table .col-idx {
+        text-align: center;
+        width: 34px;
+    }
+    .a4-summary-table .col-name {
+        text-align: left;
+        min-width: 165px;
+        font-weight: 500;
+    }
+    .a4-summary-table .col-due {
+        background-color: #dce6f1 !important;
+        text-align: right;
+        white-space: nowrap;
+        min-width: 72px;
+    }
+    .a4-summary-table .col-paid {
+        background-color: #ffffff !important;
+        text-align: right;
+        min-width: 68px;
+    }
+    .a4-summary-table tr:nth-child(even) td.col-paid {
+        background-color: #fcfdff !important;
+    }
+    .a4-summary-table tr.a4-total-row td {
+        background-color: #ffff00 !important;
+        color: #000000 !important;
+        font-weight: 800;
+        border-top: 2px solid #000000;
+        border-bottom: 2px solid #000000;
     }
     </style>
     """,
@@ -418,6 +484,16 @@ def fmt_dec(val) -> str:
     return f"{0.00 if parsed is None else parsed:.2f}"
 
 
+def _fmt_r_signed(val: float) -> str:
+    """Formats values like -R. 93.0 or R. 3764.0 matching the reference summary table style."""
+    r_val = round(float(val), 1)
+    if abs(r_val) < 0.05:
+        r_val = 0.0
+    if r_val < 0:
+        return f"-R. {abs(r_val):g}"
+    return f"R. {r_val:g}"
+
+
 def _parse_date_safe(date_str: str) -> date:
     try:
         return datetime.strptime(str(date_str).strip()[:10], "%Y-%m-%d").date()
@@ -523,6 +599,200 @@ def build_balance_sheet_df(df: pd.DataFrame, opening_acc_df: pd.DataFrame):
         {"වත්කම් (Assets)": "මුළු වත්කම්", "මුදල (රු.)": total_assets, "වගකීම් සහ අරමුදල්": "මුළු අරමුදල් / වගකීම්", "වගකීම් මුදල (රු.)": total_assets}
     ])
     return bs_df, cash_open, bank_open, total_assets
+
+
+def show_collection_summary_a4_sheet(members_df: pd.DataFrame, df: pd.DataFrame, fee_rates_df: pd.DataFrame, target_ym: str, key_prefix: str = "a4_sum"):
+    """
+    Renders the monthly collection & due summary sheet (matching image_fe6606.png layout)
+    with separate due & paid columns for society-paid expenses / welfare / fines / seettu,
+    bottom total row, and A4 landscape print support.
+    """
+    clean_m = _clean_members_df(members_df)
+    if clean_m.empty:
+        clean_m = _default_members_df()
+
+    ledger_df = build_monthly_member_ledger_df(clean_m, df, target_ym, fee_rates_df)
+    prev_ym = previous_month_ym(target_ym)
+    c_prev = f"{prev_ym} වන විට තිබෙන සාමාජික මුදල"
+    c_targ = f"{target_ym} මාසයේ තිබිය යුතු මුළු සාමාජික මුදල"
+    c_paid = "සාමාජිකයින් ගෙවන ලද මුදල"
+
+    month_end_str = f"{target_ym}-31"
+    tx_sub = df[df["Date_Str"] <= month_end_str].copy() if not df.empty else pd.DataFrame(columns=TX_COLS + ["Date_Str"])
+
+    custom_item_choices = []
+    if not tx_sub.empty and "Custom_Item" in tx_sub.columns:
+        custom_item_choices = sorted([
+            str(x).strip()
+            for x in tx_sub["Custom_Item"].dropna().unique()
+            if str(x).strip() and str(x).strip().lower() not in ("nan", "none")
+        ])
+
+    st.markdown("#### 📋 මාසික එකතු කිරීමේ සහ හිඟ ශේෂ Summary Sheet (A4 Print)")
+    sc1, sc2 = st.columns([2, 3])
+    with sc1:
+        extra_exp_label = st.text_input(
+            "සමිති මුදලින් ගෙවූ විශේෂ වියදම් තීරුවේ නම",
+            value="ආර්.එම්. ජනක මහතා බැලීම සඳහා",
+            key=f"{key_prefix}_special_lbl"
+        ).strip() or "විශේෂ වියදම සඳහා"
+    with sc2:
+        selected_custom_items = st.multiselect(
+            "අදාළ 'වෙනත් (Other)' වියදම්/අයිතම තෝරන්න (ඇත්නම්)",
+            options=custom_item_choices,
+            default=custom_item_choices,
+            key=f"{key_prefix}_custom_items"
+        )
+
+    st.markdown(
+        f"""
+        <div class="no-print" style="margin: 8px 0 12px 0;">
+            <button onclick="window.print()" style="background-color:#1f6feb;color:white;border:none;padding:9px 18px;border-radius:6px;font-size:14px;font-weight:600;cursor:pointer;">
+                🖨️ Summary Sheet A4 Print කරන්න (Ctrl + P)
+            </button>
+        </div>
+        """,
+        unsafe_allow_html=True
+    )
+
+    def _member_cat_amounts(mid: str, exp_cat: str, inc_cat: str, match_custom: bool = False):
+        if tx_sub.empty:
+            return 0.0, 0.0
+        m_rows = tx_sub[tx_sub["Member_ID"].astype(str).str.strip() == mid]
+        if m_rows.empty:
+            return 0.0, 0.0
+
+        if match_custom:
+            if selected_custom_items:
+                c_mask = m_rows["Custom_Item"].astype(str).str.strip().isin(selected_custom_items)
+                exp_m = float(m_rows[c_mask & (m_rows["Type"] == "වියදම")]["Amount"].sum())
+                paid_m = float(m_rows[c_mask & (m_rows["Type"] == "ආදායම") & (m_rows["Month_Key"] == target_ym)]["Amount"].sum())
+            else:
+                exp_m = 0.0
+                paid_m = 0.0
+            return round(exp_m, 2), round(paid_m, 2)
+
+        due_val = 0.0
+        if exp_cat:
+            due_val -= float(m_rows[(m_rows["Type"] == "වියදම") & (m_rows["Category"] == exp_cat)]["Amount"].sum())
+        if inc_cat:
+            due_val += float(m_rows[(m_rows["Type"] == "ආදායම") & (m_rows["Category"] == inc_cat) & (m_rows["Month_Key"] < target_ym)]["Amount"].sum())
+
+        paid_val = 0.0
+        if inc_cat:
+            paid_val += float(m_rows[(m_rows["Type"] == "ආදායම") & (m_rows["Category"] == inc_cat) & (m_rows["Month_Key"] == target_ym)]["Amount"].sum())
+
+        return round(due_val, 2), round(paid_val, 2)
+
+    tot_mem_diff = 0.0
+    tot_mem_paid = 0.0
+    tot_sp_due = 0.0
+    tot_sp_paid = 0.0
+    tot_mor_due = 0.0
+    tot_mor_paid = 0.0
+    tot_fine_due = 0.0
+    tot_fine_paid = 0.0
+    tot_seettu_due = 0.0
+    tot_seettu_paid = 0.0
+
+    body_html_rows = []
+    for idx, mrow in clean_m.iterrows():
+        mid = str(mrow["Member_ID"]).strip()
+        mname = str(mrow["Name"]).strip()
+
+        if not ledger_df.empty and idx < len(ledger_df):
+            lrow = ledger_df.iloc[idx]
+            prev_b = float(lrow[c_prev])
+            targ_b = float(lrow[c_targ])
+            paid_now = float(lrow[c_paid])
+            curr_b = prev_b + paid_now
+            mem_diff = round(curr_b - targ_b, 2)
+        else:
+            mem_diff = 0.0
+            paid_now = 0.0
+
+        sp_due, sp_paid = _member_cat_amounts(mid, "වෙනත් (Other)", "වෙනත් (Other)", match_custom=True)
+        mor_due, mor_paid = _member_cat_amounts(mid, "මරණාධාර ගෙවීම්", "මරණාධාර එකතු කිරීම්", match_custom=False)
+        fine_due, fine_paid = _member_cat_amounts(mid, "", "දඩ මුදල්", match_custom=False)
+        seettu_due, seettu_paid = _member_cat_amounts(mid, "සීට්ටු මුදල් ගෙවීම", "සීට්ටු මුදල් (ආදායම්)", match_custom=False)
+
+        tot_mem_diff += mem_diff
+        tot_mem_paid += paid_now
+        tot_sp_due += sp_due
+        tot_sp_paid += sp_paid
+        tot_mor_due += mor_due
+        tot_mor_paid += mor_paid
+        tot_fine_due += fine_due
+        tot_fine_paid += fine_paid
+        tot_seettu_due += seettu_due
+        tot_seettu_paid += seettu_paid
+
+        paid_mem_cell = _fmt_r_signed(paid_now) if paid_now > 0 else ""
+        paid_sp_cell = _fmt_r_signed(sp_paid) if sp_paid > 0 else ""
+        paid_mor_cell = _fmt_r_signed(mor_paid) if mor_paid > 0 else ""
+        paid_fine_cell = _fmt_r_signed(fine_paid) if fine_paid > 0 else ""
+        paid_seettu_cell = _fmt_r_signed(seettu_paid) if seettu_paid > 0 else ""
+
+        body_html_rows.append(
+            f"<tr>"
+            f"<td class='col-idx'>{idx + 1}</td>"
+            f"<td class='col-name'>{mname}</td>"
+            f"<td class='col-due'>{_fmt_r_signed(mem_diff)}</td>"
+            f"<td class='col-paid'>{paid_mem_cell}</td>"
+            f"<td class='col-due'>{_fmt_r_signed(sp_due)}</td>"
+            f"<td class='col-paid'>{paid_sp_cell}</td>"
+            f"<td class='col-due'>{_fmt_r_signed(mor_due)}</td>"
+            f"<td class='col-paid'>{paid_mor_cell}</td>"
+            f"<td class='col-due'>{_fmt_r_signed(fine_due)}</td>"
+            f"<td class='col-paid'>{paid_fine_cell}</td>"
+            f"<td class='col-due'>{_fmt_r_signed(seettu_due)}</td>"
+            f"<td class='col-paid'>{paid_seettu_cell}</td>"
+            f"</tr>"
+        )
+
+    total_html_row = (
+        f"<tr class='a4-total-row'>"
+        f"<td class='col-idx'></td>"
+        f"<td class='col-name'>එකතුව</td>"
+        f"<td class='col-due'>{_fmt_r_signed(tot_mem_diff)}</td>"
+        f"<td class='col-paid'>{_fmt_r_signed(tot_mem_paid)}</td>"
+        f"<td class='col-due'>{_fmt_r_signed(tot_sp_due)}</td>"
+        f"<td class='col-paid'>{_fmt_r_signed(tot_sp_paid)}</td>"
+        f"<td class='col-due'>{_fmt_r_signed(tot_mor_due)}</td>"
+        f"<td class='col-paid'>{_fmt_r_signed(tot_mor_paid)}</td>"
+        f"<td class='col-due'>{_fmt_r_signed(tot_fine_due)}</td>"
+        f"<td class='col-paid'>{_fmt_r_signed(tot_fine_paid)}</td>"
+        f"<td class='col-due'>{_fmt_r_signed(tot_seettu_due)}</td>"
+        f"<td class='col-paid'>{_fmt_r_signed(tot_seettu_paid)}</td>"
+        f"</tr>"
+    )
+
+    table_html = (
+        f"<div class='a4-summary-wrap'>"
+        f"<table class='a4-summary-table'>"
+        f"<thead>"
+        f"<tr>"
+        f"<th>අනු/<br>අං</th>"
+        f"<th>සාමාජිකයාගේ නම</th>"
+        f"<th>හිඟ/අතිරික්ත<br>සාමාජික<br>මුදල</th>"
+        f"<th>ගෙවන<br>සාමාජික<br>මුදල</th>"
+        f"<th>{extra_exp_label}</th>"
+        f"<th>{extra_exp_label}<br>ගෙවන ලද<br>මුදල</th>"
+        f"<th>හිඟ මරණ<br>ආධාර</th>"
+        f"<th>ගෙවන<br>මරණ<br>ආධාර මුදල</th>"
+        f"<th>හිඟ දඩ<br>මුදල</th>"
+        f"<th>ගෙවන<br>දඩ මුදල</th>"
+        f"<th>හිඟ සීට්ටු<br>මුදල</th>"
+        f"<th>ගෙවන<br>සීට්ටු මුදල</th>"
+        f"</tr>"
+        f"</thead>"
+        f"<tbody>"
+        + "".join(body_html_rows)
+        + total_html_row
+        + f"</tbody></table></div>"
+    )
+
+    st.markdown(table_html, unsafe_allow_html=True)
 
 
 def show_dashboard_overview(members_df: pd.DataFrame, df: pd.DataFrame, fee_rates_df: pd.DataFrame, opening_acc_df: pd.DataFrame):
@@ -1156,6 +1426,37 @@ def show_opening_and_members_tab(members_df: pd.DataFrame, fee_rates_df: pd.Data
             st.cache_data.clear()
             st.success("✅ සියලුම සාමාජික ආරම්භක මුදල් (`.00` දශම සමඟ), ගාස්තු සහ ගිණුම් ශේෂ Google Sheet එකේ සාර්ථකව Save විය!")
 
+    st.divider()
+    st.markdown("#### 4. සාමාජිකයෙකු Delete කිරීම")
+    if len(clean_m) <= 1:
+        st.info("අවම වශයෙන් එක් සාමාජිකයෙකුවත් සිටිය යුතු බැවින් Delete කළ නොහැක.")
+    else:
+        _, del_mem_opts, _, del_label_to_id = member_label_map(clean_m)
+        sel_del_lbl = st.selectbox(
+            "Delete කිරීමට අවශ්‍ය සාමාජිකයා තෝරන්න",
+            del_mem_opts,
+            key="delete_member_selector"
+        )
+        del_mid = del_label_to_id.get(sel_del_lbl, "")
+        confirm_del_mem = st.checkbox(
+            f"'{sel_del_lbl}' සාමාජිකයා Members ලැයිස්තුවෙන් Delete කරන බව තහවුරු කරන්න",
+            key="confirm_delete_member_chk"
+        )
+        if st.button("🗑️ තෝරාගත් සාමාජිකයා Delete කරන්න", type="secondary", key="delete_member_btn"):
+            if not confirm_del_mem:
+                st.error("කරුණාකර Delete තහවුරු කිරීමේ checkbox එක tick කරන්න.")
+            else:
+                remaining_m = clean_m[clean_m["Member_ID"].astype(str).str.strip() != del_mid].copy()
+                remaining_m = _clean_members_df(remaining_m)
+                with st.spinner("සාමාජිකයා Delete වෙමින් පවතී..."):
+                    ok_del_m, err_del_m = safe_update_worksheet("Members", remaining_m[MEMBER_COLS])
+                if ok_del_m:
+                    st.cache_data.clear()
+                    st.success(f"✅ '{sel_del_lbl}' සාමාජිකයා සාර්ථකව Delete කරන ලදී!")
+                    st.rerun()
+                else:
+                    st.error(err_del_m)
+
 
 members_df = load_members()
 fee_rates_df = load_fee_rates()
@@ -1234,6 +1535,9 @@ else:
             c_diff: t_diff
         }])
         st.dataframe(total_row, use_container_width=True, hide_index=True, column_config=_decimal_column_config(total_row))
+
+        st.divider()
+        show_collection_summary_a4_sheet(members_df, df, fee_rates_df, sel_ym, key_prefix="ledger_a4")
 
     with tabs[2]:
         show_opening_and_members_tab(members_df, fee_rates_df, opening_acc_df)
@@ -1373,6 +1677,9 @@ else:
         st.markdown("#### 4. සාමාජික ශේෂ / අතිරික්ත / ඌණතා වාර්තාව")
         p_mem_sum = build_monthly_member_ledger_df(members_df, df, p_ym, fee_rates_df)
         st.dataframe(p_mem_sum, use_container_width=True, hide_index=True, column_config=_decimal_column_config(p_mem_sum))
+
+        st.divider()
+        show_collection_summary_a4_sheet(members_df, df, fee_rates_df, p_ym, key_prefix="print_a4")
 
     with tabs[7]:
         st.subheader("🔗 WhatsApp Form Link")
