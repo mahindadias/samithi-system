@@ -611,6 +611,22 @@ def _inject_enter_and_arrow_key_navigation(num_cols: int = 4):
                 }}
             }}
 
+            function formatDecimalOnBlur(el) {{
+                if (!el || !el.dataset || el.dataset.isDecimal !== "1") return;
+                const raw = (el.value || "").replace(/,/g, "").replace(/රු\\./g, "").replace(/Rs\\./g, "").trim();
+                if (raw === "") return;
+                const num = Number(raw);
+                if (!Number.isNaN(num) && Number.isFinite(num)) {{
+                    const formatted = num.toFixed(2);
+                    if (el.value !== formatted) {{
+                        const nativeSetter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value").set;
+                        nativeSetter.call(el, formatted);
+                        el.dispatchEvent(new Event("input", {{ bubbles: true }}));
+                        el.dispatchEvent(new Event("change", {{ bubbles: true }}));
+                    }}
+                }}
+            }}
+
             function attachNav() {{
                 const doc = getParentDoc();
                 const container = doc.getElementById("opening-grid-nav-marker");
@@ -628,9 +644,17 @@ def _inject_enter_and_arrow_key_navigation(num_cols: int = 4):
                     el => !el.disabled && el.offsetParent !== null
                 );
 
-                inputs.forEach((el) => {{
+                inputs.forEach((el, idx) => {{
                     if (el.dataset.navBound === "1") return;
                     el.dataset.navBound = "1";
+
+                    const colPos = idx % NUM_COLS;
+                    if (colPos === 2) {{
+                        el.dataset.isDecimal = "1";
+                        el.addEventListener("blur", function() {{
+                            formatDecimalOnBlur(el);
+                        }});
+                    }}
 
                     el.addEventListener("keydown", function(e) {{
                         const currentInputs = Array.from(scope.querySelectorAll('input[type="text"]')).filter(
@@ -643,23 +667,28 @@ def _inject_enter_and_arrow_key_navigation(num_cols: int = 4):
                         if (e.key === "Enter") {{
                             e.preventDefault();
                             e.stopPropagation();
+                            formatDecimalOnBlur(e.target);
                             targetIdx = i + 1;
                         }} else if (e.key === "ArrowDown") {{
                             e.preventDefault();
+                            formatDecimalOnBlur(e.target);
                             targetIdx = i + NUM_COLS;
                         }} else if (e.key === "ArrowUp") {{
                             e.preventDefault();
+                            formatDecimalOnBlur(e.target);
                             targetIdx = i - NUM_COLS;
                         }} else if (e.key === "ArrowRight") {{
                             const atEnd = e.target.selectionStart === e.target.value.length && e.target.selectionEnd === e.target.value.length;
                             if (atEnd || e.ctrlKey || e.altKey) {{
                                 e.preventDefault();
+                                formatDecimalOnBlur(e.target);
                                 targetIdx = i + 1;
                             }}
                         }} else if (e.key === "ArrowLeft") {{
                             const atStart = e.target.selectionStart === 0 && e.target.selectionEnd === 0;
                             if (atStart || e.ctrlKey || e.altKey) {{
                                 e.preventDefault();
+                                formatDecimalOnBlur(e.target);
                                 targetIdx = i - 1;
                             }}
                         }}
@@ -699,7 +728,7 @@ def show_opening_and_members_tab(members_df: pd.DataFrame, fee_rates_df: pd.Data
     total_rows = base_count + extra_cnt
 
     st.subheader("⚙️ මහා සභා මාසික ගාස්තුව, ගිණුම් ශේෂ සහ සාමාජික ආරම්භක දත්ත")
-    st.info("💡 **Enter** ඔබලා ඊළඟ box එකට යන්නත්, **Arrow Keys (↑ ↓ ← →)** වලින් boxes අතර යන්නත් පුළුවන් — කිසිවක් මැකෙන්නේ නැහැ! සියලුම දශම මුදල් (`0.00`, `150.25` වගේ) සුරැකේ. අන්තිමටම **`💾 සියලුම දත්ත එකවර Google Sheet එකට Save කරන්න`** ඔබන්න.")
+    st.info("💡 `28772` වගේ දැම්මාම **`28772.00`** ලෙස දශම ස්ථාන 2 සමඟ සුරැකේ! **Enter** සහ **Arrow Keys (↑ ↓ ← →)** වලින් boxes අතර යන්නත් පුළුවන් — කිසිවක් මැකෙන්නේ නැහැ. අන්තිමටම **`💾 සියලුම දත්ත එකවර Google Sheet එකට Save කරන්න`** ඔබන්න.")
 
     st.markdown('<div id="opening-grid-nav-marker"></div>', unsafe_allow_html=True)
 
@@ -832,7 +861,7 @@ def show_opening_and_members_tab(members_df: pd.DataFrame, fee_rates_df: pd.Data
             conn.update(worksheet="Fee_Rates", data=rates_to_save[FEE_RATE_COLS])
             conn.update(worksheet="Opening_Accounts", data=acc_to_save[OPENING_ACC_COLS])
             st.cache_data.clear()
-            st.success("✅ සියලුම සාමාජික ආරම්භක මුදල්, ගාස්තු සහ ගිණුම් ශේෂ Google Sheet එකේ සාර්ථකව Save විය!")
+            st.success("✅ සියලුම සාමාජික ආරම්භක මුදල් (`.00` දශම සමඟ), ගාස්තු සහ ගිණුම් ශේෂ Google Sheet එකේ සාර්ථකව Save විය!")
 
 
 members_df = load_members()
