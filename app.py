@@ -61,10 +61,9 @@ def show_header(title_text):
         st.title(title_text)
 
 
-@st.cache_data(ttl=15)
-def load_members():
+def _default_members_df():
     today_str = str(date.today())
-    default_members = pd.DataFrame([
+    return pd.DataFrame([
         {
             "Member_ID": f"M{i:02d}",
             "Name": f"සාමාජික {i:02d}",
@@ -74,14 +73,28 @@ def load_members():
         }
         for i in range(1, 41)
     ])
+
+
+@st.cache_data(ttl=15)
+def load_members():
+    today_str = str(date.today())
+    default_members = _default_members_df()
     try:
         mdf = conn.read(worksheet="Members", ttl=0)
         if mdf is None or mdf.empty or "Member_ID" not in mdf.columns:
             return default_members
         mdf = mdf.dropna(subset=["Member_ID"]).copy()
         mdf["Member_ID"] = mdf["Member_ID"].astype(str).str.strip()
+        mdf = mdf[mdf["Member_ID"] != ""]
+        if mdf.empty:
+            return default_members
+        mdf = mdf.drop_duplicates(subset=["Member_ID"], keep="first")
+
         if "Name" not in mdf.columns:
             mdf["Name"] = mdf["Member_ID"]
+        mdf["Name"] = mdf["Name"].fillna(mdf["Member_ID"]).astype(str).str.strip()
+        mdf.loc[mdf["Name"] == "", "Name"] = mdf.loc[mdf["Name"] == "", "Member_ID"]
+
         if "Opening_Paid" not in mdf.columns:
             mdf["Opening_Paid"] = 0.0
         if "Opening_Expected" not in mdf.columns:
@@ -94,7 +107,7 @@ def load_members():
         mdf["Start_Date"] = mdf["Start_Date"].astype(str).str.strip().apply(
             lambda x: x[:10] if len(x) >= 7 and x not in ("nan", "None", "") else today_str
         )
-        return mdf[MEMBER_COLS]
+        return mdf[MEMBER_COLS].reset_index(drop=True)
     except Exception:
         return default_members
 
@@ -112,7 +125,7 @@ def load_opening_accounts():
             return default_acc
         adf = adf.dropna(subset=["Account"]).copy()
         adf["Amount"] = pd.to_numeric(adf["Amount"], errors="coerce").fillna(0.0)
-        return adf[OPENING_ACC_COLS]
+        return adf[OPENING_ACC_COLS].reset_index(drop=True)
     except Exception:
         return default_acc
 
@@ -141,7 +154,6 @@ def load_transactions():
 
 
 def months_between(start_date_str: str, check_date_str: str) -> int:
-    """Whole months elapsed from start_date_str up to check_date_str (no future auto-increment)."""
     try:
         sy, sm = map(int, start_date_str[:7].split("-"))
         cy, cm = map(int, check_date_str[:7].split("-"))
@@ -171,25 +183,45 @@ def month_range_list(start_ym: str, end_ym: str) -> list:
 
 
 def member_label_map(members_df: pd.DataFrame):
-    options = ["අදාළ නොවේ (N/A)"]
-    id_to_label = {"අදාළ නොවේ (N/A)": "අදාළ නොවේ (N/A)"}
-    label_to_id = {"අදාළ නොවේ (N/A)": "අදාළ නොවේ (N/A)"}
+    na_label = "අදාළ නොවේ (N/A)"
+    options = [na_label]
+    id_to_label = {na_label: na_label}
+    label_to_id = {na_label: na_label}
     member_only_options = []
+
+    if members_df is None or members_df.empty:
+        members_df = _default_members_df()
+
     for _, row in members_df.iterrows():
-        mid = str(row["Member_ID"]).strip()
-        mname = str(row["Name"]).strip()
+        mid = str(row.get("Member_ID", "")).strip()
+        if not mid or mid.lower() == "nan":
+            continue
+        mname = str(row.get("Name", "")).strip()
+        if not mname or mname.lower() == "nan":
+            mname = mid
         lbl = f"{mid} - {mname}"
-        options.append(lbl)
-        member_only_options.append(lbl)
-        id_to_label[mid] = lbl
-        label_to_id[lbl] = mid
+        if lbl not in label_to_id:
+            options.append(lbl)
+            member_only_options.append(lbl)
+            id_to_label[mid] = lbl
+            label_to_id[lbl] = mid
+
+    if not member_only_options:
+        fallback_df = _default_members_df()
+        for _, row in fallback_df.iterrows():
+            mid = row["Member_ID"]
+            lbl = f"{mid} - {row['Name']}"
+            options.append(lbl)
+            member_only_options.append(lbl)
+            id_to_label[mid] = lbl
+            label_to_id[lbl] = mid
+
     return options, member_only_options, id_to_label, label_to_id
 
 
 def show_entry_form(members_df: pd.DataFrame):
     all_options, member_only_options, _, label_to_id = member_label_map(members_df)
 
-    # --- SECTION 1: DEDICATED MONTHLY MEMBER FEE FORM ---
     st.subheader("1️⃣ සාමාජිකයින් මාසපතා දෙන මුදල් ඇතුළත් කිරීම (වෙනම පෝරමය)")
 
     with st.container(border=True):
@@ -206,25 +238,27 @@ def show_entry_form(members_df: pd.DataFrame):
             )
         with c_f3:
             sel_mem_lbl = st.selectbox("සාමාජික අංකය සහ නම", member_only_options, key="mem_fee_member")
-            sel_mid = label_to_id[sel_mem_lbl]
+
+        default_mid = label_to_id[member_only_options[0]]
+        sel_mid = label_to_id.get(sel_mem_lbl, default_mid)
 
         tx_curr = load_transactions()
         fee_tx = tx_curr[
-            (tx_curr["Member_ID"] == sel_mid) &
+            (tx_curr["Member_ID"].astype(str).str.strip() == sel_mid) &
             (tx_curr["Type"] == "ආදායම") &
             (tx_curr["Category"] == "මාසික සාමාජික මුදල්")
         ] if not tx_curr.empty else pd.DataFrame()
 
-        mrow = members_df[members_df["Member_ID"] == sel_mid].iloc[0]
+        matched_rows = members_df[members_df["Member_ID"].astype(str).str.strip() == sel_mid]
+        mrow = matched_rows.iloc[0] if not matched_rows.empty else _default_members_df().iloc[0]
+
         open_paid = float(mrow.get("Opening_Paid", 0.0))
         open_exp = float(mrow.get("Opening_Expected", 0.0))
         start_dt = str(mrow.get("Start_Date", str(check_date)))
 
-        # Past + current paid monthly fees summed together + opening paid balance
         past_months_paid_sum = float(fee_tx["Amount"].sum()) if not fee_tx.empty else 0.0
         total_given_now = open_paid + past_months_paid_sum
 
-        # Expected if paid regularly up to check_date (does NOT advance into future months)
         elapsed_m = months_between(start_dt, str(check_date))
         expected_as_of_date = open_exp + (elapsed_m * monthly_fee_rate)
         diff_now = total_given_now - expected_as_of_date
@@ -286,7 +320,6 @@ def show_entry_form(members_df: pd.DataFrame):
 
     st.divider()
 
-    # --- SECTION 2: OTHER INCOME & EXPENSES FORM ---
     st.subheader("2️⃣ වෙනත් ආදායම් සහ වියදම් ඇතුළත් කිරීම (මරණාධාර, දඩ, ණය, සීට්ටු, වෙනත්)")
 
     c_top1, c_top2, c_top3 = st.columns(3)
@@ -310,7 +343,7 @@ def show_entry_form(members_df: pd.DataFrame):
     c_mid1, c_mid2, c_mid3 = st.columns(3)
     with c_mid1:
         selected_member_lbl = st.selectbox("සාමාජික අංකය සහ නම (අදාළ නම්)", all_options, key="gen_mem")
-        member_id = label_to_id[selected_member_lbl]
+        member_id = label_to_id.get(selected_member_lbl, "අදාළ නොවේ (N/A)")
     with c_mid2:
         payment_mode = st.radio("ගෙවීම් ක්‍රමය", ["අතේ මුදල්", "බැංකු ගිණුම"], horizontal=True, key="gen_mode")
     with c_mid3:
@@ -378,11 +411,9 @@ else:
             axis=1
         )
 
-    # TAB 1: ENTRY FORM
     with tabs[0]:
         show_entry_form(members_df)
 
-    # TAB 2: MEMBER ARREARS & SURPLUS
     with tabs[1]:
         st.subheader("👥 සාමාජිකයින්ගේ තිබිය යුතු මුදල, දී ඇති මුදල සහ හිඟ/ඉතිරි වාර්තාව")
         c_r1, c_r2 = st.columns(2)
@@ -410,7 +441,7 @@ else:
             open_exp = float(mrow.get("Opening_Expected", 0.0))
             start_dt = str(mrow.get("Start_Date", str(report_date)))
 
-            m_tx = fee_tx[fee_tx["Member_ID"] == mid] if not fee_tx.empty else pd.DataFrame()
+            m_tx = fee_tx[fee_tx["Member_ID"].astype(str).str.strip() == mid] if not fee_tx.empty else pd.DataFrame()
             past_paid_sum = float(m_tx["Amount"].sum()) if not m_tx.empty else 0.0
             total_paid = open_paid + past_paid_sum
 
@@ -447,7 +478,6 @@ else:
         st.markdown("### මාසයෙන් මාසයට ලැබුණු සාමාජික මුදල් (වෙන වෙනම)")
         st.dataframe(pd.DataFrame(month_matrix_rows), use_container_width=True, hide_index=True)
 
-    # TAB 3: OPENING BALANCES FOR MEMBERS & ALL ACCOUNTS
     with tabs[2]:
         st.subheader("⚙️ හැම ගිණුමකටම සහ සාමාජිකයින්ට ආරම්භක ශේෂ (Opening Balances) ඇතුළත් කිරීම")
 
@@ -469,11 +499,6 @@ else:
 
         st.divider()
         st.markdown("#### 2. සාමාජිකයින්ගේ ආරම්භක ශේෂ")
-        st.caption(
-            "**Opening_Paid:** පරණ මාසවලින් සාමාජිකයා දැනට ගෙවා ඇති මුළු මුදල | "
-            "**Opening_Expected:** පරණ මාසවලින් ඒ දිනය වන විට තිබිය යුතු මුළු මුදල | "
-            "**Start_Date:** මෙම ශේෂය අදාළ වන ආරම්භක දිනය (YYYY-MM-DD)"
-        )
         edited_members = st.data_editor(
             members_df,
             use_container_width=True,
@@ -492,7 +517,6 @@ else:
             st.cache_data.clear()
             st.success("සාමාජිකයින්ගේ ආරම්භක ශේෂ සාර්ථකව Save විය!")
 
-    # TAB 4: CASH BOOK
     with tabs[3]:
         st.subheader("📖 මුදල් පොත (Cash Book)")
         cash_open = float(opening_acc_df.iloc[0]["Amount"]) if len(opening_acc_df) > 0 else 0.0
@@ -530,7 +554,6 @@ else:
                     st.cache_data.clear()
                     st.warning(f"ID #{del_id} මකන ලදී. පිටුව Refresh කරන්න.")
 
-    # TAB 5: INCOME & EXPENDITURE ACCOUNT
     with tabs[4]:
         st.subheader("📊 ආදායම් හා වියදම් ගිණුම")
         if df.empty:
@@ -559,7 +582,6 @@ else:
             else:
                 st.error(f"📉 **වියදමට වඩා ආදායම අඩුයි — ශුද්ධ ඌණතාවය: රු. {abs(surplus_deficit):,.2f}**")
 
-    # TAB 6: ANNUAL BALANCE SHEET
     with tabs[5]:
         st.subheader("⚖️ වාර්ෂික Balance Sheet (Statement of Financial Position)")
         cash_open = float(opening_acc_df.iloc[0]["Amount"]) if len(opening_acc_df) > 0 else 0.0
@@ -588,7 +610,6 @@ else:
         ])
         st.dataframe(bs_df, use_container_width=True, hide_index=True)
 
-    # TAB 7: WHATSAPP LINK
     with tabs[6]:
         st.subheader("🔗 WhatsApp Form Link")
         st.code("https://samithi-system-duyjlqcykegqr2k7keqjsd.streamlit.app/?mode=form")
