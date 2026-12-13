@@ -81,6 +81,35 @@ EXPENSE_CATEGORIES = [
 ]
 
 
+def _get_spreadsheet_id():
+    try:
+        opts = conn._instance.options
+        return opts.get("spreadsheet")
+    except Exception:
+        return None
+
+
+def safe_update_worksheet(worksheet_name: str, df_data: pd.DataFrame):
+    """Updates worksheet; if WorksheetNotFound, creates the worksheet first without losing data."""
+    try:
+        conn.update(worksheet=worksheet_name, data=df_data)
+    except Exception as err:
+        err_str = str(err)
+        if "WorksheetNotFound" in err_str or "worksheet" in err_str.lower():
+            spreadsheet_id = _get_spreadsheet_id()
+            client = getattr(conn, "client", None)
+            if spreadsheet_id and client and hasattr(client, "gc"):
+                sh = client.gc.open_by_key(spreadsheet_id)
+                rows_needed = max(len(df_data) + 20, 100)
+                cols_needed = max(len(df_data.columns) + 5, 10)
+                sh.add_worksheet(title=worksheet_name, rows=rows_needed, cols=cols_needed)
+                conn.update(worksheet=worksheet_name, data=df_data)
+            else:
+                raise
+        else:
+            raise
+
+
 def show_header(title_text):
     if os.path.exists("logo.png"):
         col_logo, col_title = st.columns([1, 7], vertical_alignment="center")
@@ -525,7 +554,7 @@ def show_entry_form(members_df: pd.DataFrame, fee_rates_df: pd.DataFrame):
             }])
             updated_df = pd.concat([existing_df, new_row], ignore_index=True)
             updated_df["Amount"] = pd.to_numeric(updated_df["Amount"], errors="coerce").fillna(0.00).round(2)
-            conn.update(worksheet="Transactions", data=updated_df)
+            safe_update_worksheet("Transactions", updated_df)
             st.cache_data.clear()
             st.success(f"{sel_mem_lbl} ගේ රු. {fee_amount_now:,.2f} ගෙවීම සාර්ථකව ඇතුළත් විය!")
 
@@ -591,7 +620,7 @@ def show_entry_form(members_df: pd.DataFrame, fee_rates_df: pd.DataFrame):
             }])
             updated_df = pd.concat([existing_df, new_row], ignore_index=True)
             updated_df["Amount"] = pd.to_numeric(updated_df["Amount"], errors="coerce").fillna(0.00).round(2)
-            conn.update(worksheet="Transactions", data=updated_df)
+            safe_update_worksheet("Transactions", updated_df)
             st.cache_data.clear()
             st.success(f"සාර්ථකව ඇතුළත් විය! (ID #{next_id} — රු. {amount:,.2f})")
 
@@ -860,9 +889,9 @@ def show_opening_and_members_tab(members_df: pd.DataFrame, fee_rates_df: pd.Data
             acc_to_save = pd.DataFrame(acc_parsed)[OPENING_ACC_COLS]
             acc_to_save["Amount"] = pd.to_numeric(acc_to_save["Amount"], errors="coerce").fillna(0.00).round(2)
 
-            conn.update(worksheet="Members", data=cleaned_members[MEMBER_COLS])
-            conn.update(worksheet="Fee_Rates", data=rates_to_save[FEE_RATE_COLS])
-            conn.update(worksheet="Opening_Accounts", data=acc_to_save[OPENING_ACC_COLS])
+            safe_update_worksheet("Members", cleaned_members[MEMBER_COLS])
+            safe_update_worksheet("Fee_Rates", rates_to_save[FEE_RATE_COLS])
+            safe_update_worksheet("Opening_Accounts", acc_to_save[OPENING_ACC_COLS])
             st.cache_data.clear()
             st.success("✅ සියලුම සාමාජික ආරම්භක මුදල් (`.00` දශම සමඟ), ගාස්තු සහ ගිණුම් ශේෂ Google Sheet එකේ සාර්ථකව Save විය!")
 
@@ -976,7 +1005,7 @@ else:
                 del_id = st.number_input("මකන ID අංකය", min_value=1, step=1)
                 if st.button("මකන්න"):
                     rem = df[df["ID"] != del_id][TX_COLS]
-                    conn.update(worksheet="Transactions", data=rem)
+                    safe_update_worksheet("Transactions", rem)
                     st.cache_data.clear()
                     st.warning(f"ID #{del_id} මකන ලදී. පිටුව Refresh කරන්න.")
 
