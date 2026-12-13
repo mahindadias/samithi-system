@@ -14,6 +14,33 @@ st.set_page_config(
 if os.path.exists("logo.png"):
     st.logo("logo.png", size="large")
 
+# Hide Streamlit chrome and navigation/buttons when printing via Ctrl+P
+st.markdown(
+    """
+    <style>
+    @media print {
+        [data-testid="stSidebar"],
+        [data-testid="stHeader"],
+        [data-testid="stToolbar"],
+        [data-testid="stDecoration"],
+        [data-testid="stStatusWidget"],
+        .stTabs [data-baseweb="tab-list"],
+        .stButton,
+        .stDownloadButton,
+        .no-print {
+            display: none !important;
+        }
+        .main .block-container {
+            padding-top: 0.5rem !important;
+            padding-bottom: 0.5rem !important;
+            max-width: 100% !important;
+        }
+    }
+    </style>
+    """,
+    unsafe_allow_html=True
+)
+
 conn = st.connection("gsheets", type=GSheetsConnection)
 
 TX_COLS = [
@@ -223,6 +250,86 @@ def member_label_map(members_df: pd.DataFrame):
     return options, member_only_options, id_to_label, label_to_id
 
 
+def build_member_summary_df(members_df: pd.DataFrame, df: pd.DataFrame, report_date_str: str, fee_rate: float) -> pd.DataFrame:
+    fee_tx = df[
+        (df["Type"] == "ආදායම") &
+        (df["Category"] == "මාසික සාමාජික මුදල්") &
+        (df["Date_Str"] <= report_date_str)
+    ] if not df.empty else pd.DataFrame()
+
+    rows = []
+    for _, mrow in members_df.iterrows():
+        mid = str(mrow["Member_ID"]).strip()
+        mname = str(mrow["Name"]).strip()
+        open_paid = float(mrow.get("Opening_Paid", 0.0))
+        open_exp = float(mrow.get("Opening_Expected", 0.0))
+        start_dt = str(mrow.get("Start_Date", report_date_str))
+
+        m_tx = fee_tx[fee_tx["Member_ID"].astype(str).str.strip() == mid] if not fee_tx.empty else pd.DataFrame()
+        past_paid_sum = float(m_tx["Amount"].sum()) if not m_tx.empty else 0.0
+        total_paid = open_paid + past_paid_sum
+
+        elapsed_m = months_between(start_dt, report_date_str)
+        expected_now = open_exp + (elapsed_m * fee_rate)
+        diff = total_paid - expected_now
+
+        rows.append({
+            "සාමාජික අංකය": mid,
+            "නම": mname,
+            "ආරම්භක දුන් මුදල": open_paid,
+            "පසුගිය මාස එකතුව": past_paid_sum,
+            "මුළු දී ඇති මුදල": total_paid,
+            "දිනය වන විට තිබිය යුතු මුදල": expected_now,
+            "හිඟ මුදල": abs(diff) if diff < 0 else 0.0,
+            "ඉතිරි මුදල": diff if diff > 0 else 0.0
+        })
+    return pd.DataFrame(rows)
+
+
+def build_cash_book_df(df: pd.DataFrame, total_open_cb: float) -> pd.DataFrame:
+    if df.empty:
+        return pd.DataFrame(columns=[
+            "ID", "Date_Str", "Month_Key", "Member_Display", "Effective_Item",
+            "Description", "Payment_Mode", "ලැබීම් (Dr)", "ගෙවීම් (Cr)", "ශේෂය (Balance)"
+        ])
+    cb = df.sort_values(by=["Date_Str", "ID"], ascending=[True, True]).copy()
+    cb["ලැබීම් (Dr)"] = cb.apply(lambda r: r["Amount"] if r["Type"] == "ආදායම" else 0.0, axis=1)
+    cb["ගෙවීම් (Cr)"] = cb.apply(lambda r: r["Amount"] if r["Type"] == "වියදම" else 0.0, axis=1)
+    cb["ශේෂය (Balance)"] = total_open_cb + (cb["ලැබීම් (Dr)"] - cb["ගෙවීම් (Cr)"]).cumsum()
+    return cb[[
+        "ID", "Date_Str", "Month_Key", "Member_Display", "Effective_Item",
+        "Description", "Payment_Mode", "ලැබීම් (Dr)", "ගෙවීම් (Cr)", "ශේෂය (Balance)"
+    ]]
+
+
+def build_balance_sheet_df(df: pd.DataFrame, opening_acc_df: pd.DataFrame):
+    cash_open = float(opening_acc_df.iloc[0]["Amount"]) if len(opening_acc_df) > 0 else 0.0
+    bank_open = float(opening_acc_df.iloc[1]["Amount"]) if len(opening_acc_df) > 1 else 0.0
+    loan_open = float(opening_acc_df.iloc[2]["Amount"]) if len(opening_acc_df) > 2 else 0.0
+
+    loan_principal_out = float(df[df["Category"] == "ණය නිලධාරියාට ණය මුදල් දීම"]["Amount"].sum()) if not df.empty else 0.0
+    loan_interest_in = float(df[df["Category"] == "ණය පොලී ආදායම"]["Amount"].sum()) if not df.empty else 0.0
+    loan_receivable = max(0.0, loan_open + loan_principal_out - loan_interest_in)
+
+    cash_in = float(df[(df["Type"] == "ආදායම") & (df["Payment_Mode"] == "අතේ මුදල්")]["Amount"].sum()) if not df.empty else 0.0
+    cash_out = float(df[(df["Type"] == "වියදම") & (df["Payment_Mode"] == "අතේ මුදල්")]["Amount"].sum()) if not df.empty else 0.0
+    cash_in_hand = cash_open + cash_in - cash_out
+
+    bank_in = float(df[(df["Type"] == "ආදායම") & (df["Payment_Mode"] == "බැංකු ගිණුම")]["Amount"].sum()) if not df.empty else 0.0
+    bank_out = float(df[(df["Type"] == "වියදම") & (df["Payment_Mode"] == "බැංකු ගිණුම")]["Amount"].sum()) if not df.empty else 0.0
+    bank_balance = bank_open + bank_in - bank_out
+
+    total_assets = cash_in_hand + bank_balance + loan_receivable
+
+    bs_df = pd.DataFrame([
+        {"වත්කම් (Assets)": "අතේ ඇති මුදල", "මුදල (රු.)": cash_in_hand, "වගකීම් සහ අරමුදල්": "සමුච්චිත සමිති අරමුදල / ශේෂය", "වගකීම් මුදල (රු.)": total_assets},
+        {"වත්කම් (Assets)": "බැංකු ගිණුම් ශේෂය", "මුදල (රු.)": bank_balance, "වගකීම් සහ අරමුදල්": "", "වගකීම් මුදල (රු.)": 0.0},
+        {"වත්කම් (Assets)": "ණය නිලධාරියා සතු ණය ශේෂය", "මුදල (රු.)": loan_receivable, "වගකීම් සහ අරමුදල්": "", "වගකීම් මුදල (රු.)": 0.0},
+        {"වත්කම් (Assets)": "මුළු වත්කම්", "මුදල (රු.)": total_assets, "වගකීම් සහ අරමුදල්": "මුළු අරමුදල් / වගකීම්", "වගකීම් මුදල (රු.)": total_assets}
+    ])
+    return bs_df, cash_open, bank_open, total_assets
+
+
 def show_entry_form(members_df: pd.DataFrame):
     all_options, member_only_options, _, label_to_id = member_label_map(members_df)
 
@@ -403,6 +510,7 @@ else:
         "📖 මුදල් පොත",
         "📊 ආදායම් / වියදම් ගිණුම",
         "⚖️ වාර්ෂික Balance Sheet",
+        "🖨️ සියලු ගිණුම් Print",
         "🔗 WhatsApp ලින්ක්"
     ])
 
@@ -415,9 +523,11 @@ else:
             axis=1
         )
 
+    # TAB 1: ENTRY FORM
     with tabs[0]:
         show_entry_form(members_df)
 
+    # TAB 2: MEMBER ARREARS & SURPLUS
     with tabs[1]:
         st.subheader("👥 සාමාජිකයින්ගේ තිබිය යුතු මුදල, දී ඇති මුදල සහ හිඟ/ඉතිරි වාර්තාව")
         c_r1, c_r2 = st.columns(2)
@@ -426,51 +536,7 @@ else:
         with c_r2:
             rep_fee_rate = st.number_input("මාසික සාමාජික ගාස්තුව (රු.)", min_value=0.0, value=300.0, step=50.0, key="rep_fee")
 
-        fee_tx = df[
-            (df["Type"] == "ආදායම") &
-            (df["Category"] == "මාසික සාමාජික මුදල්") &
-            (df["Date_Str"] <= str(report_date))
-        ] if not df.empty else pd.DataFrame()
-
-        earliest_ym = members_df["Start_Date"].min()[:7] if not members_df.empty else str(report_date)[:7]
-        m_list = month_range_list(earliest_ym, str(report_date)[:7])
-
-        summary_rows = []
-        month_matrix_rows = []
-
-        for _, mrow in members_df.iterrows():
-            mid = str(mrow["Member_ID"]).strip()
-            mname = str(mrow["Name"]).strip()
-            open_paid = float(mrow.get("Opening_Paid", 0.0))
-            open_exp = float(mrow.get("Opening_Expected", 0.0))
-            start_dt = str(mrow.get("Start_Date", str(report_date)))
-
-            m_tx = fee_tx[fee_tx["Member_ID"].astype(str).str.strip() == mid] if not fee_tx.empty else pd.DataFrame()
-            past_paid_sum = float(m_tx["Amount"].sum()) if not m_tx.empty else 0.0
-            total_paid = open_paid + past_paid_sum
-
-            elapsed_m = months_between(start_dt, str(report_date))
-            expected_now = open_exp + (elapsed_m * rep_fee_rate)
-            diff = total_paid - expected_now
-
-            summary_rows.append({
-                "සාමාජික අංකය": mid,
-                "නම": mname,
-                "ආරම්භක දුන් මුදල": open_paid,
-                "පසුගිය මාස එකතුව": past_paid_sum,
-                "මුළු දී ඇති මුදල": total_paid,
-                "දිනය වන විට තිබිය යුතු මුදල": expected_now,
-                "හිඟ මුදල": abs(diff) if diff < 0 else 0.0,
-                "ඉතිරි මුදල": diff if diff > 0 else 0.0
-            })
-
-            row_m = {"සාමාජිකයා": f"{mid} - {mname}", "ආරම්භක ශේෂය": open_paid}
-            for ym in m_list:
-                paid_ym = float(m_tx[m_tx["Month_Key"] == ym]["Amount"].sum()) if not m_tx.empty else 0.0
-                row_m[ym] = paid_ym
-            month_matrix_rows.append(row_m)
-
-        sum_df = pd.DataFrame(summary_rows)
+        sum_df = build_member_summary_df(members_df, df, str(report_date), rep_fee_rate)
         c1, c2, c3 = st.columns(3)
         c1.metric("මුළු තිබිය යුතු සාමාජික මුදල", f"රු. {sum_df['දිනය වන විට තිබිය යුතු මුදල'].sum():,.2f}")
         c2.metric("මුළු දී ඇති සාමාජික මුදල", f"රු. {sum_df['මුළු දී ඇති මුදල'].sum():,.2f}")
@@ -479,9 +545,28 @@ else:
         st.markdown("### සාමාජිකයාගෙන් සාමාජිකයාට සාරාංශය")
         st.dataframe(sum_df, use_container_width=True, hide_index=True)
 
+        fee_tx = df[
+            (df["Type"] == "ආදායම") &
+            (df["Category"] == "මාසික සාමාජික මුදල්") &
+            (df["Date_Str"] <= str(report_date))
+        ] if not df.empty else pd.DataFrame()
+        earliest_ym = members_df["Start_Date"].min()[:7] if not members_df.empty else str(report_date)[:7]
+        m_list = month_range_list(earliest_ym, str(report_date)[:7])
+        month_matrix_rows = []
+        for _, mrow in members_df.iterrows():
+            mid = str(mrow["Member_ID"]).strip()
+            mname = str(mrow["Name"]).strip()
+            open_paid = float(mrow.get("Opening_Paid", 0.0))
+            m_tx = fee_tx[fee_tx["Member_ID"].astype(str).str.strip() == mid] if not fee_tx.empty else pd.DataFrame()
+            row_m = {"සාමාජිකයා": f"{mid} - {mname}", "ආරම්භක ශේෂය": open_paid}
+            for ym in m_list:
+                row_m[ym] = float(m_tx[m_tx["Month_Key"] == ym]["Amount"].sum()) if not m_tx.empty else 0.0
+            month_matrix_rows.append(row_m)
+
         st.markdown("### මාසයෙන් මාසයට ලැබුණු සාමාජික මුදල් (වෙන වෙනම)")
         st.dataframe(pd.DataFrame(month_matrix_rows), use_container_width=True, hide_index=True)
 
+    # TAB 3: OPENING BALANCES & MEMBER ADD/REMOVE
     with tabs[2]:
         st.subheader("⚙️ හැම ගිණුමකටම සහ සාමාජිකයින්ට ආරම්භක ශේෂ (Opening Balances) ඇතුළත් කිරීම")
 
@@ -503,10 +588,6 @@ else:
 
         st.divider()
         st.markdown("#### 2. සාමාජිකයින් එකතු කිරීම, අයින් කිරීම සහ ආරම්භක ශේෂ සැකසීම")
-        st.caption(
-            "• අලුත් සාමාජිකයෙක් එක් කරන්න: වගුවේ පහළින් **`+`** ඔබා `Member_ID` (`M41` වගේ), `Name`, `Opening_Paid` (`0`), `Opening_Expected` (`0`), `Start_Date` දාලා **Save** කරන්න.\n"
-            "• සාමාජිකයෙක් අයින් කරන්න: වගුවෙන් row එක මකා **Save** කරන්න හෝ පහළින් සාමාජිකයා තෝරා **අයින් කරන්න**."
-        )
         edited_members = st.data_editor(
             members_df,
             use_container_width=True,
@@ -545,6 +626,7 @@ else:
                     st.success(f"{del_mem_lbl} ලැයිස්තුවෙන් අයින් කරන ලදී!")
                     st.rerun()
 
+    # TAB 4: CASH BOOK
     with tabs[3]:
         st.subheader("📖 මුදල් පොත (Cash Book)")
         cash_open = float(opening_acc_df.iloc[0]["Amount"]) if len(opening_acc_df) > 0 else 0.0
@@ -556,17 +638,12 @@ else:
         if df.empty:
             st.info("නව ගනුදෙනු සටහන් නොමැත.")
         else:
-            cb = df.sort_values(by=["Date_Str", "ID"], ascending=[True, True]).copy()
-            cb["ලැබීම් (Dr)"] = cb.apply(lambda r: r["Amount"] if r["Type"] == "ආදායම" else 0.0, axis=1)
-            cb["ගෙවීම් (Cr)"] = cb.apply(lambda r: r["Amount"] if r["Type"] == "වියදම" else 0.0, axis=1)
-            cb["ශේෂය (Balance)"] = total_open_cb + (cb["ලැබීම් (Dr)"] - cb["ගෙවීම් (Cr)"]).cumsum()
-
-            view_cols = ["ID", "Date_Str", "Month_Key", "Member_Display", "Effective_Item", "Description", "Payment_Mode", "ලැබීම් (Dr)", "ගෙවීම් (Cr)", "ශේෂය (Balance)"]
-            st.dataframe(cb[view_cols], use_container_width=True, hide_index=True)
+            cb = build_cash_book_df(df, total_open_cb)
+            st.dataframe(cb, use_container_width=True, hide_index=True)
 
             buf = io.BytesIO()
             with pd.ExcelWriter(buf, engine="openpyxl") as writer:
-                cb[view_cols].to_excel(writer, index=False, sheet_name="Cash_Book")
+                cb.to_excel(writer, index=False, sheet_name="Cash_Book")
             st.download_button(
                 "📥 මුදල් පොත Excel ලෙස Download කරන්න",
                 data=buf.getvalue(),
@@ -582,6 +659,7 @@ else:
                     st.cache_data.clear()
                     st.warning(f"ID #{del_id} මකන ලදී. පිටුව Refresh කරන්න.")
 
+    # TAB 5: INCOME & EXPENDITURE ACCOUNT
     with tabs[4]:
         st.subheader("📊 ආදායම් හා වියදම් ගිණුම")
         if df.empty:
@@ -610,35 +688,83 @@ else:
             else:
                 st.error(f"📉 **වියදමට වඩා ආදායම අඩුයි — ශුද්ධ ඌණතාවය: රු. {abs(surplus_deficit):,.2f}**")
 
+    # TAB 6: ANNUAL BALANCE SHEET
     with tabs[5]:
         st.subheader("⚖️ වාර්ෂික Balance Sheet (Statement of Financial Position)")
-        cash_open = float(opening_acc_df.iloc[0]["Amount"]) if len(opening_acc_df) > 0 else 0.0
-        bank_open = float(opening_acc_df.iloc[1]["Amount"]) if len(opening_acc_df) > 1 else 0.0
-        loan_open = float(opening_acc_df.iloc[2]["Amount"]) if len(opening_acc_df) > 2 else 0.0
-
-        loan_principal_out = float(df[df["Category"] == "ණය නිලධාරියාට ණය මුදල් දීම"]["Amount"].sum()) if not df.empty else 0.0
-        loan_interest_in = float(df[df["Category"] == "ණය පොලී ආදායම"]["Amount"].sum()) if not df.empty else 0.0
-        loan_receivable = max(0.0, loan_open + loan_principal_out - loan_interest_in)
-
-        cash_in = float(df[(df["Type"] == "ආදායම") & (df["Payment_Mode"] == "අතේ මුදල්")]["Amount"].sum()) if not df.empty else 0.0
-        cash_out = float(df[(df["Type"] == "වියදම") & (df["Payment_Mode"] == "අතේ මුදල්")]["Amount"].sum()) if not df.empty else 0.0
-        cash_in_hand = cash_open + cash_in - cash_out
-
-        bank_in = float(df[(df["Type"] == "ආදායම") & (df["Payment_Mode"] == "බැංකු ගිණුම")]["Amount"].sum()) if not df.empty else 0.0
-        bank_out = float(df[(df["Type"] == "වියදම") & (df["Payment_Mode"] == "බැංකු ගිණුම")]["Amount"].sum()) if not df.empty else 0.0
-        bank_balance = bank_open + bank_in - bank_out
-
-        total_assets = cash_in_hand + bank_balance + loan_receivable
-
-        bs_df = pd.DataFrame([
-            {"වත්කම් (Assets)": "අතේ ඇති මුදල", "මුදල (රු.)": cash_in_hand, "වගකීම් සහ අරමුදල්": "සමුච්චිත සමිති අරමුදල / ශේෂය", "වගකීම් මුදල (රු.)": total_assets},
-            {"වත්කම් (Assets)": "බැංකු ගිණුම් ශේෂය", "මුදල (රු.)": bank_balance, "වගකීම් සහ අරමුදල්": "", "වගකීම් මුදල (රු.)": 0.0},
-            {"වත්කම් (Assets)": "ණය නිලධාරියා සතු ණය ශේෂය", "මුදල (රු.)": loan_receivable, "වගකීම් සහ අරමුදල්": "", "වගකීම් මුදල (රු.)": 0.0},
-            {"වත්කම් (Assets)": "මුළු වත්කම්", "මුදල (රු.)": total_assets, "වගකීම් සහ අරමුදල්": "මුළු අරමුදල් / වගකීම්", "වගකීම් මුදල (රු.)": total_assets}
-        ])
+        bs_df, _, _, _ = build_balance_sheet_df(df, opening_acc_df)
         st.dataframe(bs_df, use_container_width=True, hide_index=True)
 
+    # TAB 7: ALL ACCOUNTS PRINT VIEW
     with tabs[6]:
+        st.subheader("🖨️ සියලුම ගිණුම් එකට Print කිරීමේ පිටුව")
+        p_col1, p_col2 = st.columns([2, 2])
+        with p_col1:
+            p_date = st.date_input("වාර්තා දිනය", value=date.today(), key="print_rep_date")
+        with p_col2:
+            p_fee = st.number_input("මාසික සාමාජික ගාස්තුව (රු.)", min_value=0.0, value=300.0, step=50.0, key="print_fee_rate")
+
+        st.markdown(
+            """
+            <div class="no-print" style="margin-bottom: 12px;">
+                <button onclick="window.print()" style="background-color:#1f6feb;color:white;border:none;padding:10px 20px;border-radius:6px;font-size:15px;cursor:pointer;">
+                    🖨️ සියලු ගිණුම් Print කරන්න (Ctrl + P)
+                </button>
+            </div>
+            """,
+            unsafe_allow_html=True
+        )
+
+        st.markdown(f"### සමිති ගිණුම් වාර්තාව — දිනය: {p_date}")
+        st.divider()
+
+        # 1. Income & Expenditure
+        st.markdown("#### 1. ආදායම් හා වියදම් ගිණුම")
+        if df.empty:
+            st.write("ගනුදෙනු දත්ත නොමැත.")
+        else:
+            p_inc = df[df["Type"] == "ආදායම"].groupby("Effective_Item", as_index=False)["Amount"].sum().rename(columns={"Effective_Item": "ආදායම් විස්තරය", "Amount": "මුදල (රු.)"})
+            p_exp = df[df["Type"] == "වියදම"].groupby("Effective_Item", as_index=False)["Amount"].sum().rename(columns={"Effective_Item": "වියදම් විස්තරය", "Amount": "මුදල (රු.)"})
+            p_tot_inc = float(p_inc["මුදල (රු.)"].sum()) if not p_inc.empty else 0.0
+            p_tot_exp = float(p_exp["මුදල (රු.)"].sum()) if not p_exp.empty else 0.0
+            p_net = p_tot_inc - p_tot_exp
+
+            pc1, pc2 = st.columns(2)
+            with pc1:
+                st.write("**ආදායම්**")
+                st.dataframe(p_inc, use_container_width=True, hide_index=True)
+                st.write(f"**මුළු ආදායම: රු. {p_tot_inc:,.2f}**")
+            with pc2:
+                st.write("**වියදම්**")
+                st.dataframe(p_exp, use_container_width=True, hide_index=True)
+                st.write(f"**මුළු වියදම: රු. {p_tot_exp:,.2f}**")
+            st.write(f"**ශුද්ධ අතිරික්තය / (ඌණතාවය): රු. {p_net:,.2f}**")
+
+        st.divider()
+
+        # 2. Balance Sheet
+        st.markdown("#### 2. වාර්ෂික Balance Sheet")
+        p_bs, p_cash_o, p_bank_o, _ = build_balance_sheet_df(df, opening_acc_df)
+        st.dataframe(p_bs, use_container_width=True, hide_index=True)
+
+        st.divider()
+
+        # 3. Cash Book
+        st.markdown("#### 3. මුදල් පොත (Cash Book)")
+        p_cb = build_cash_book_df(df, p_cash_o + p_bank_o)
+        if p_cb.empty:
+            st.write("මුදල් පොත් සටහන් නොමැත.")
+        else:
+            st.dataframe(p_cb, use_container_width=True, hide_index=True)
+
+        st.divider()
+
+        # 4. Member Summary
+        st.markdown("#### 4. සාමාජික ශේෂ / හිඟ වාර්තාව")
+        p_mem_sum = build_member_summary_df(members_df, df, str(p_date), p_fee)
+        st.dataframe(p_mem_sum, use_container_width=True, hide_index=True)
+
+    # TAB 8: WHATSAPP LINK
+    with tabs[7]:
         st.subheader("🔗 WhatsApp Form Link")
         st.code("https://samithi-system-duyjlqcykegqr2k7keqjsd.streamlit.app/?mode=form")
 
