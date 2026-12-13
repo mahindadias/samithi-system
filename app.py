@@ -5,6 +5,7 @@ import pandas as pd
 from datetime import date
 import io
 import os
+import time
 
 st.set_page_config(
     page_title="සමිති ගිණුම් පද්ධතිය",
@@ -89,25 +90,40 @@ def _get_spreadsheet_id():
         return None
 
 
-def safe_update_worksheet(worksheet_name: str, df_data: pd.DataFrame):
-    """Updates worksheet; if WorksheetNotFound, creates the worksheet first without losing data."""
-    try:
-        conn.update(worksheet=worksheet_name, data=df_data)
-    except Exception as err:
-        err_str = str(err)
-        if "WorksheetNotFound" in err_str or "worksheet" in err_str.lower():
-            spreadsheet_id = _get_spreadsheet_id()
-            client = getattr(conn, "client", None)
-            if spreadsheet_id and client and hasattr(client, "gc"):
-                sh = client.gc.open_by_key(spreadsheet_id)
-                rows_needed = max(len(df_data) + 20, 100)
-                cols_needed = max(len(df_data.columns) + 5, 10)
-                sh.add_worksheet(title=worksheet_name, rows=rows_needed, cols=cols_needed)
-                conn.update(worksheet=worksheet_name, data=df_data)
-            else:
-                raise
-        else:
-            raise
+def safe_update_worksheet(worksheet_name: str, df_data: pd.DataFrame, max_retries: int = 3):
+    """Updates worksheet with retry for transient API errors; auto-creates missing worksheet if needed."""
+    last_err = None
+    for attempt in range(max_retries):
+        try:
+            conn.update(worksheet=worksheet_name, data=df_data)
+            time.sleep(0.4)
+            return True, ""
+        except Exception as err:
+            last_err = err
+            err_str = str(err)
+            if "WorksheetNotFound" in err_str:
+                try:
+                    spreadsheet_id = _get_spreadsheet_id()
+                    client = getattr(conn, "client", None)
+                    if spreadsheet_id and client and hasattr(client, "gc"):
+                        sh = client.gc.open_by_key(spreadsheet_id)
+                        rows_needed = max(len(df_data) + 20, 100)
+                        cols_needed = max(len(df_data.columns) + 5, 10)
+                        sh.add_worksheet(title=worksheet_name, rows=rows_needed, cols=cols_needed)
+                        time.sleep(0.4)
+                        conn.update(worksheet=worksheet_name, data=df_data)
+                        return True, ""
+                except Exception as create_err:
+                    last_err = create_err
+            time.sleep(0.8 * (attempt + 1))
+
+    detail = str(last_err) if last_err else "Unknown Google Sheets API error"
+    hint = (
+        f"'{worksheet_name}' sheet එක Save කිරීමේදී Google Sheets APIError එකක් ආවා: {detail}\n"
+        "• Google Sheet එකේ Share → Service Account email එකට **Editor** permission තියෙනවද බලන්න.\n"
+        "• Google Cloud Console හි **Google Sheets API** සහ **Google Drive API** Enable කර තිබේදැයි පරීක්ෂා කරන්න."
+    )
+    return False, hint
 
 
 def show_header(title_text):
@@ -554,9 +570,12 @@ def show_entry_form(members_df: pd.DataFrame, fee_rates_df: pd.DataFrame):
             }])
             updated_df = pd.concat([existing_df, new_row], ignore_index=True)
             updated_df["Amount"] = pd.to_numeric(updated_df["Amount"], errors="coerce").fillna(0.00).round(2)
-            safe_update_worksheet("Transactions", updated_df)
-            st.cache_data.clear()
-            st.success(f"{sel_mem_lbl} ගේ රු. {fee_amount_now:,.2f} ගෙවීම සාර්ථකව ඇතුළත් විය!")
+            ok, err_msg = safe_update_worksheet("Transactions", updated_df)
+            if ok:
+                st.cache_data.clear()
+                st.success(f"{sel_mem_lbl} ගේ රු. {fee_amount_now:,.2f} ගෙවීම සාර්ථකව ඇතුළත් විය!")
+            else:
+                st.error(err_msg)
 
     st.divider()
 
@@ -620,9 +639,12 @@ def show_entry_form(members_df: pd.DataFrame, fee_rates_df: pd.DataFrame):
             }])
             updated_df = pd.concat([existing_df, new_row], ignore_index=True)
             updated_df["Amount"] = pd.to_numeric(updated_df["Amount"], errors="coerce").fillna(0.00).round(2)
-            safe_update_worksheet("Transactions", updated_df)
-            st.cache_data.clear()
-            st.success(f"සාර්ථකව ඇතුළත් විය! (ID #{next_id} — රු. {amount:,.2f})")
+            ok, err_msg = safe_update_worksheet("Transactions", updated_df)
+            if ok:
+                st.cache_data.clear()
+                st.success(f"සාර්ථකව ඇතුළත් විය! (ID #{next_id} — රු. {amount:,.2f})")
+            else:
+                st.error(err_msg)
 
 
 def _inject_enter_and_arrow_key_navigation(num_cols: int = 4):
@@ -889,9 +911,21 @@ def show_opening_and_members_tab(members_df: pd.DataFrame, fee_rates_df: pd.Data
             acc_to_save = pd.DataFrame(acc_parsed)[OPENING_ACC_COLS]
             acc_to_save["Amount"] = pd.to_numeric(acc_to_save["Amount"], errors="coerce").fillna(0.00).round(2)
 
-            safe_update_worksheet("Members", cleaned_members[MEMBER_COLS])
-            safe_update_worksheet("Fee_Rates", rates_to_save[FEE_RATE_COLS])
-            safe_update_worksheet("Opening_Accounts", acc_to_save[OPENING_ACC_COLS])
+            ok_m, err_m = safe_update_worksheet("Members", cleaned_members[MEMBER_COLS])
+            if not ok_m:
+                st.error(err_m)
+                return
+
+            ok_r, err_r = safe_update_worksheet("Fee_Rates", rates_to_save[FEE_RATE_COLS])
+            if not ok_r:
+                st.error(err_r)
+                return
+
+            ok_a, err_a = safe_update_worksheet("Opening_Accounts", acc_to_save[OPENING_ACC_COLS])
+            if not ok_a:
+                st.error(err_a)
+                return
+
             st.cache_data.clear()
             st.success("✅ සියලුම සාමාජික ආරම්භක මුදල් (`.00` දශම සමඟ), ගාස්තු සහ ගිණුම් ශේෂ Google Sheet එකේ සාර්ථකව Save විය!")
 
@@ -1005,9 +1039,12 @@ else:
                 del_id = st.number_input("මකන ID අංකය", min_value=1, step=1)
                 if st.button("මකන්න"):
                     rem = df[df["ID"] != del_id][TX_COLS]
-                    safe_update_worksheet("Transactions", rem)
-                    st.cache_data.clear()
-                    st.warning(f"ID #{del_id} මකන ලදී. පිටුව Refresh කරන්න.")
+                    ok_d, err_d = safe_update_worksheet("Transactions", rem)
+                    if ok_d:
+                        st.cache_data.clear()
+                        st.warning(f"ID #{del_id} මකන ලදී. පිටුව Refresh කරන්න.")
+                    else:
+                        st.error(err_d)
 
     with tabs[4]:
         st.subheader("📊 ආදායම් හා වියදම් ගිණුම")
