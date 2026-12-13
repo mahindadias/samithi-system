@@ -75,39 +75,43 @@ def _default_members_df():
     ])
 
 
+def _clean_members_df(mdf: pd.DataFrame) -> pd.DataFrame:
+    today_str = str(date.today())
+    if mdf is None or mdf.empty:
+        return pd.DataFrame(columns=MEMBER_COLS)
+    df_c = mdf.dropna(how="all").copy()
+    for col in MEMBER_COLS:
+        if col not in df_c.columns:
+            if col == "Opening_Paid" or col == "Opening_Expected":
+                df_c[col] = 0.0
+            elif col == "Start_Date":
+                df_c[col] = today_str
+            else:
+                df_c[col] = ""
+    df_c["Member_ID"] = df_c["Member_ID"].fillna("").astype(str).str.strip()
+    df_c["Name"] = df_c["Name"].fillna("").astype(str).str.strip()
+    df_c = df_c[(df_c["Member_ID"] != "") & (df_c["Member_ID"].str.lower() != "nan")].copy()
+    if df_c.empty:
+        return pd.DataFrame(columns=MEMBER_COLS)
+    df_c = df_c.drop_duplicates(subset=["Member_ID"], keep="first")
+    df_c.loc[df_c["Name"] == "", "Name"] = df_c.loc[df_c["Name"] == "", "Member_ID"]
+    df_c["Opening_Paid"] = pd.to_numeric(df_c["Opening_Paid"], errors="coerce").fillna(0.0)
+    df_c["Opening_Expected"] = pd.to_numeric(df_c["Opening_Expected"], errors="coerce").fillna(0.0)
+    df_c["Start_Date"] = df_c["Start_Date"].fillna(today_str).astype(str).str.strip().apply(
+        lambda x: x[:10] if len(x) >= 7 and x.lower() not in ("nan", "none", "") else today_str
+    )
+    return df_c[MEMBER_COLS].reset_index(drop=True)
+
+
 @st.cache_data(ttl=15)
 def load_members():
-    today_str = str(date.today())
     default_members = _default_members_df()
     try:
         mdf = conn.read(worksheet="Members", ttl=0)
         if mdf is None or mdf.empty or "Member_ID" not in mdf.columns:
             return default_members
-        mdf = mdf.dropna(subset=["Member_ID"]).copy()
-        mdf["Member_ID"] = mdf["Member_ID"].astype(str).str.strip()
-        mdf = mdf[mdf["Member_ID"] != ""]
-        if mdf.empty:
-            return default_members
-        mdf = mdf.drop_duplicates(subset=["Member_ID"], keep="first")
-
-        if "Name" not in mdf.columns:
-            mdf["Name"] = mdf["Member_ID"]
-        mdf["Name"] = mdf["Name"].fillna(mdf["Member_ID"]).astype(str).str.strip()
-        mdf.loc[mdf["Name"] == "", "Name"] = mdf.loc[mdf["Name"] == "", "Member_ID"]
-
-        if "Opening_Paid" not in mdf.columns:
-            mdf["Opening_Paid"] = 0.0
-        if "Opening_Expected" not in mdf.columns:
-            mdf["Opening_Expected"] = 0.0
-        if "Start_Date" not in mdf.columns:
-            mdf["Start_Date"] = mdf["Join_Date"] if "Join_Date" in mdf.columns else today_str
-
-        mdf["Opening_Paid"] = pd.to_numeric(mdf["Opening_Paid"], errors="coerce").fillna(0.0)
-        mdf["Opening_Expected"] = pd.to_numeric(mdf["Opening_Expected"], errors="coerce").fillna(0.0)
-        mdf["Start_Date"] = mdf["Start_Date"].astype(str).str.strip().apply(
-            lambda x: x[:10] if len(x) >= 7 and x not in ("nan", "None", "") else today_str
-        )
-        return mdf[MEMBER_COLS].reset_index(drop=True)
+        cleaned = _clean_members_df(mdf)
+        return cleaned if not cleaned.empty else default_members
     except Exception:
         return default_members
 
@@ -498,24 +502,48 @@ else:
             st.success("ගිණුම්වල ආරම්භක ශේෂ සාර්ථකව Save විය!")
 
         st.divider()
-        st.markdown("#### 2. සාමාජිකයින්ගේ ආරම්භක ශේෂ")
+        st.markdown("#### 2. සාමාජිකයින් එකතු කිරීම, අයින් කිරීම සහ ආරම්භක ශේෂ සැකසීම")
+        st.caption(
+            "• අලුත් සාමාජිකයෙක් එක් කරන්න: වගුවේ පහළින් **`+`** ඔබා `Member_ID` (`M41` වගේ), `Name`, `Opening_Paid` (`0`), `Opening_Expected` (`0`), `Start_Date` දාලා **Save** කරන්න.\n"
+            "• සාමාජිකයෙක් අයින් කරන්න: වගුවෙන් row එක මකා **Save** කරන්න හෝ පහළින් සාමාජිකයා තෝරා **අයින් කරන්න**."
+        )
         edited_members = st.data_editor(
             members_df,
             use_container_width=True,
             hide_index=True,
-            num_rows="fixed",
+            num_rows="dynamic",
+            key="members_editor",
             column_config={
-                "Member_ID": st.column_config.TextColumn("සාමාජික අංකය", disabled=True),
+                "Member_ID": st.column_config.TextColumn("සාමාජික අංකය"),
                 "Name": st.column_config.TextColumn("සාමාජිකයාගේ නම"),
                 "Opening_Paid": st.column_config.NumberColumn("ආරම්භක දුන් මුදල (රු.)", min_value=0.0, step=300.0),
                 "Opening_Expected": st.column_config.NumberColumn("ආරම්භක තිබිය යුතු මුදල (රු.)", min_value=0.0, step=300.0),
                 "Start_Date": st.column_config.TextColumn("ආරම්භක දිනය (YYYY-MM-DD)")
             }
         )
-        if st.button("💾 සාමාජික ආරම්භක ශේෂ Save කරන්න", type="primary"):
-            conn.update(worksheet="Members", data=edited_members[MEMBER_COLS])
-            st.cache_data.clear()
-            st.success("සාමාජිකයින්ගේ ආරම්භක ශේෂ සාර්ථකව Save විය!")
+        if st.button("💾 සාමාජික ලැයිස්තුව Save කරන්න", type="primary"):
+            cleaned_to_save = _clean_members_df(edited_members)
+            if cleaned_to_save.empty:
+                st.error("අවම වශයෙන් එක් සාමාජිකයෙකුවත් තිබිය යුතුයි.")
+            else:
+                conn.update(worksheet="Members", data=cleaned_to_save[MEMBER_COLS])
+                st.cache_data.clear()
+                st.success("සාමාජික ලැයිස්තුව සාර්ථකව Save විය!")
+                st.rerun()
+
+        with st.expander("🗑️ Dropdown එකෙන් සාමාජිකයෙක් කෙලින්ම අයින් කරන්න"):
+            _, rem_options, _, rem_label_to_id = member_label_map(members_df)
+            del_mem_lbl = st.selectbox("අයින් කරන සාමාජිකයා", rem_options, key="del_mem_select")
+            if st.button("⚠️ තෝරාගත් සාමාජිකයා අයින් කරන්න"):
+                del_mid = rem_label_to_id.get(del_mem_lbl, "")
+                filtered_df = members_df[members_df["Member_ID"].astype(str).str.strip() != del_mid].copy()
+                if filtered_df.empty:
+                    st.error("අවසාන සාමාජිකයා අයින් කරන්න බැහැ.")
+                else:
+                    conn.update(worksheet="Members", data=filtered_df[MEMBER_COLS])
+                    st.cache_data.clear()
+                    st.success(f"{del_mem_lbl} ලැයිස්තුවෙන් අයින් කරන ලදී!")
+                    st.rerun()
 
     with tabs[3]:
         st.subheader("📖 මුදල් පොත (Cash Book)")
@@ -583,38 +611,4 @@ else:
                 st.error(f"📉 **වියදමට වඩා ආදායම අඩුයි — ශුද්ධ ඌණතාවය: රු. {abs(surplus_deficit):,.2f}**")
 
     with tabs[5]:
-        st.subheader("⚖️ වාර්ෂික Balance Sheet (Statement of Financial Position)")
-        cash_open = float(opening_acc_df.iloc[0]["Amount"]) if len(opening_acc_df) > 0 else 0.0
-        bank_open = float(opening_acc_df.iloc[1]["Amount"]) if len(opening_acc_df) > 1 else 0.0
-        loan_open = float(opening_acc_df.iloc[2]["Amount"]) if len(opening_acc_df) > 2 else 0.0
-
-        loan_principal_out = float(df[df["Category"] == "ණය නිලධාරියාට ණය මුදල් දීම"]["Amount"].sum()) if not df.empty else 0.0
-        loan_interest_in = float(df[df["Category"] == "ණය පොලී ආදායම"]["Amount"].sum()) if not df.empty else 0.0
-        loan_receivable = max(0.0, loan_open + loan_principal_out - loan_interest_in)
-
-        cash_in = float(df[(df["Type"] == "ආදායම") & (df["Payment_Mode"] == "අතේ මුදල්")]["Amount"].sum()) if not df.empty else 0.0
-        cash_out = float(df[(df["Type"] == "වියදම") & (df["Payment_Mode"] == "අතේ මුදල්")]["Amount"].sum()) if not df.empty else 0.0
-        cash_in_hand = cash_open + cash_in - cash_out
-
-        bank_in = float(df[(df["Type"] == "ආදායම") & (df["Payment_Mode"] == "බැංකු ගිණුම")]["Amount"].sum()) if not df.empty else 0.0
-        bank_out = float(df[(df["Type"] == "වියදම") & (df["Payment_Mode"] == "බැංකු ගිණුම")]["Amount"].sum()) if not df.empty else 0.0
-        bank_balance = bank_open + bank_in - bank_out
-
-        total_assets = cash_in_hand + bank_balance + loan_receivable
-
-        bs_df = pd.DataFrame([
-            {"වත්කම් (Assets)": "අතේ ඇති මුදල", "මුදල (රු.)": cash_in_hand, "වගකීම් සහ අරමුදල්": "සමුච්චිත සමිති අරමුදල / ශේෂය", "වගකීම් මුදල (රු.)": total_assets},
-            {"වත්කම් (Assets)": "බැංකු ගිණුම් ශේෂය", "මුදල (රු.)": bank_balance, "වගකීම් සහ අරමුදල්": "", "වගකීම් මුදල (රු.)": 0.0},
-            {"වත්කම් (Assets)": "ණය නිලධාරියා සතු ණය ශේෂය", "මුදල (රු.)": loan_receivable, "වගකීම් සහ අරමුදල්": "", "වගකීම් මුදල (රු.)": 0.0},
-            {"වත්කම් (Assets)": "මුළු වත්කම්", "මුදල (රු.)": total_assets, "වගකීම් සහ අරමුදල්": "මුළු අරමුදල් / වගකීම්", "වගකීම් මුදල (රු.)": total_assets}
-        ])
-        st.dataframe(bs_df, use_container_width=True, hide_index=True)
-
-    with tabs[6]:
-        st.subheader("🔗 WhatsApp Form Link")
-        st.code("https://samithi-system-duyjlqcykegqr2k7keqjsd.streamlit.app/?mode=form")
-
-    st.divider()
-    if st.button("🔄 දත්ත නැවත පූරණය කරන්න"):
-        st.cache_data.clear()
-        st.rerun()
+        st.
