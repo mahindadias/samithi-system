@@ -250,7 +250,6 @@ def member_label_map(members_df: pd.DataFrame):
 
 
 def parse_decimal_amount(raw_val: str):
-    """Parse decimal rupees & cents (e.g., '300.50' or '300,50') cleanly."""
     cleaned = str(raw_val).replace(",", "").replace("රු.", "").replace("Rs.", "").strip()
     if cleaned == "":
         return None
@@ -343,147 +342,146 @@ def build_balance_sheet_df(df: pd.DataFrame, opening_acc_df: pd.DataFrame):
     return bs_df, cash_open, bank_open, total_assets
 
 
+@st.fragment
 def show_entry_form(members_df: pd.DataFrame):
     all_options, member_only_options, _, label_to_id = member_label_map(members_df)
 
     st.subheader("1️⃣ සාමාජිකයින් මාසපතා දෙන මුදල් ඇතුළත් කිරීම (වෙනම පෝරමය)")
 
-    with st.container(border=True):
-        c_f1, c_f2, c_f3 = st.columns(3)
-        with c_f1:
-            check_date = st.date_input("ගණනය කරන / ගෙවන දිනය", value=date.today(), key="mem_fee_date")
-        with c_f2:
-            monthly_fee_rate = st.number_input(
-                "වත්මන් මාසික සාමාජික ගාස්තුව (රු.)",
-                min_value=0.0,
-                value=300.0,
-                step=0.01,
-                format="%.2f",
-                help="සත සමඟ වුවද ඇතුළත් කළ හැක (උදා: 300.00 හෝ 350.50)."
-            )
-        with c_f3:
-            sel_mem_lbl = st.selectbox("සාමාජික අංකය සහ නම", member_only_options, key="mem_fee_member")
-
-        default_mid = label_to_id[member_only_options[0]]
-        sel_mid = label_to_id.get(sel_mem_lbl, default_mid)
-
-        tx_curr = load_transactions()
-        fee_tx = tx_curr[
-            (tx_curr["Member_ID"].astype(str).str.strip() == sel_mid) &
-            (tx_curr["Type"] == "ආදායම") &
-            (tx_curr["Category"] == "මාසික සාමාජික මුදල්")
-        ] if not tx_curr.empty else pd.DataFrame()
-
-        matched_rows = members_df[members_df["Member_ID"].astype(str).str.strip() == sel_mid]
-        mrow = matched_rows.iloc[0] if not matched_rows.empty else _default_members_df().iloc[0]
-
-        open_paid = float(mrow.get("Opening_Paid", 0.0))
-        open_exp = float(mrow.get("Opening_Expected", 0.0))
-        start_dt = str(mrow.get("Start_Date", str(check_date)))
-
-        past_months_paid_sum = float(fee_tx["Amount"].sum()) if not fee_tx.empty else 0.0
-        total_given_now = round(open_paid + past_months_paid_sum, 2)
-
-        elapsed_m = months_between(start_dt, str(check_date))
-        expected_as_of_date = round(open_exp + (elapsed_m * monthly_fee_rate), 2)
-        diff_now = round(total_given_now - expected_as_of_date, 2)
-
-        m1, m2, m3 = st.columns(3)
-        m1.metric(
-            f"{check_date} වන විට තිබිය යුතු මුදල (මාසපතා හරියට ගෙවූවා නම්)",
-            f"රු. {expected_as_of_date:,.2f}",
-            help=f"ආරම්භක ශේෂය රු. {open_exp:,.2f} + ({start_dt[:7]} සිට {str(check_date)[:7]} දක්වා මාස {elapsed_m} × රු. {monthly_fee_rate:,.2f})"
+    c_f1, c_f2, c_f3 = st.columns(3)
+    with c_f1:
+        check_date = st.date_input("ගණනය කරන / ගෙවන දිනය", value=date.today(), key="mem_fee_date")
+    with c_f2:
+        monthly_fee_rate = st.number_input(
+            "වත්මන් මාසික සාමාජික ගාස්තුව (රු.)",
+            min_value=0.0,
+            value=300.0,
+            step=0.01,
+            format="%.2f",
+            key="mem_fee_rate_num"
         )
-        m2.metric(
-            "දැනට සාමාජිකයා දීලා තියෙන මුළු මුදල (ආරම්භක + පසුගිය මාස එකතුව)",
-            f"රු. {total_given_now:,.2f}",
-            help=f"ආරම්භක ගෙවූ ශේෂය රු. {open_paid:,.2f} + පසුගිය මාස එකතුව රු. {past_months_paid_sum:,.2f}"
-        )
-        if diff_now >= 0:
-            m3.metric("ඉතිරි (අතිරික්ත) මුදල", f"රු. {diff_now:,.2f}")
-        else:
-            m3.metric("හිඟ මුදල", f"රු. {abs(diff_now):,.2f}")
+    with c_f3:
+        sel_mem_lbl = st.selectbox("සාමාජික අංකය සහ නම", member_only_options, key="mem_fee_member")
 
-        st.divider()
+    default_mid = label_to_id[member_only_options[0]]
+    sel_mid = label_to_id.get(sel_mem_lbl, default_mid)
+
+    tx_curr = load_transactions()
+    fee_tx = tx_curr[
+        (tx_curr["Member_ID"].astype(str).str.strip() == sel_mid) &
+        (tx_curr["Type"] == "ආදායම") &
+        (tx_curr["Category"] == "මාසික සාමාජික මුදල්")
+    ] if not tx_curr.empty else pd.DataFrame()
+
+    matched_rows = members_df[members_df["Member_ID"].astype(str).str.strip() == sel_mid]
+    mrow = matched_rows.iloc[0] if not matched_rows.empty else _default_members_df().iloc[0]
+
+    open_paid = float(mrow.get("Opening_Paid", 0.0))
+    open_exp = float(mrow.get("Opening_Expected", 0.0))
+    start_dt = str(mrow.get("Start_Date", str(check_date)))
+
+    past_months_paid_sum = float(fee_tx["Amount"].sum()) if not fee_tx.empty else 0.0
+    total_given_now = round(open_paid + past_months_paid_sum, 2)
+
+    elapsed_m = months_between(start_dt, str(check_date))
+    expected_as_of_date = round(open_exp + (elapsed_m * monthly_fee_rate), 2)
+    diff_now = round(total_given_now - expected_as_of_date, 2)
+
+    m1, m2, m3 = st.columns(3)
+    m1.metric(
+        f"{check_date} වන විට තිබිය යුතු මුදල (මාසපතා හරියට ගෙවූවා නම්)",
+        f"රු. {expected_as_of_date:,.2f}",
+        help=f"ආරම්භක ශේෂය රු. {open_exp:,.2f} + ({start_dt[:7]} සිට {str(check_date)[:7]} දක්වා මාස {elapsed_m} × රු. {monthly_fee_rate:,.2f})"
+    )
+    m2.metric(
+        "දැනට සාමාජිකයා දීලා තියෙන මුළු මුදල (ආරම්භක + පසුගිය මාස එකතුව)",
+        f"රු. {total_given_now:,.2f}",
+        help=f"ආරම්භක ගෙවූ ශේෂය රු. {open_paid:,.2f} + පසුගිය මාස එකතුව රු. {past_months_paid_sum:,.2f}"
+    )
+    if diff_now >= 0:
+        m3.metric("ඉතිරි (අතිරික්ත) මුදල", f"රු. {diff_now:,.2f}")
+    else:
+        m3.metric("හිඟ මුදල", f"රු. {abs(diff_now):,.2f}")
+
+    with st.form("member_fee_form", clear_on_submit=False):
         c_p1, c_p2, c_p3 = st.columns([2, 2, 3])
         with c_p1:
             fee_amount_raw = st.text_input(
                 "අද ගෙවන සාමාජික මුදල (සත සමඟ — උදා: 300.00 හෝ 300.50)",
-                value=f"{float(monthly_fee_rate):.2f}",
-                key="mem_fee_amt_txt"
+                value=f"{float(monthly_fee_rate):.2f}"
             )
-            fee_amount_now = parse_decimal_amount(fee_amount_raw)
         with c_p2:
-            fee_mode = st.radio("ගෙවීම් ක්‍රමය", ["අතේ මුදල්", "බැංකු ගිණුම"], horizontal=True, key="mem_fee_mode")
+            fee_mode = st.radio("ගෙවීම් ක්‍රමය", ["අතේ මුදල්", "බැංකු ගිණුම"], horizontal=True)
         with c_p3:
-            fee_note = st.text_input("සටහන (අවශ්‍ය නම්)", placeholder="උදා: දෙසැම්බර් මාසික මුදල්", key="mem_fee_note")
+            fee_note = st.text_input("සටහන (අවශ්‍ය නම්)", placeholder="උදා: දෙසැම්බර් මාසික මුදල්")
 
-        if st.button("✅ සාමාජික මුදල ඇතුළත් කරන්න (Save Member Fee)", type="primary", use_container_width=True):
-            if fee_amount_now is None or fee_amount_now <= 0:
-                st.error("කරුණාකර 0 ට වැඩි වලංගු මුදලක් ඇතුළත් කරන්න (උදා: 300.00 හෝ 300.50).")
-            else:
-                existing_df = load_transactions()[TX_COLS]
-                next_id = 1 if existing_df.empty else int(pd.to_numeric(existing_df["ID"], errors="coerce").max() or 0) + 1
-                new_row = pd.DataFrame([{
-                    "ID": next_id,
-                    "Date": str(check_date),
-                    "Month_Key": str(check_date)[:7],
-                    "Type": "ආදායම",
-                    "Category": "මාසික සාමාජික මුදල්",
-                    "Member_ID": sel_mid,
-                    "Custom_Item": "",
-                    "Description": fee_note.strip() if fee_note.strip() else f"{str(check_date)[:7]} මාසික සාමාජික මුදල්",
-                    "Payment_Mode": fee_mode,
-                    "Amount": float(fee_amount_now)
-                }])
-                updated_df = pd.concat([existing_df, new_row], ignore_index=True)
-                conn.update(worksheet="Transactions", data=updated_df)
-                st.cache_data.clear()
-                st.success(f"{sel_mem_lbl} ගේ රු. {fee_amount_now:,.2f} සාර්ථකව ඇතුළත් විය!")
+        submitted_fee = st.form_submit_button("✅ සාමාජික මුදල ඇතුළත් කරන්න (Save Member Fee)", type="primary", use_container_width=True)
+
+    if submitted_fee:
+        fee_amount_now = parse_decimal_amount(fee_amount_raw)
+        if fee_amount_now is None or fee_amount_now <= 0:
+            st.error("කරුණාකර 0 ට වැඩි වලංගු මුදලක් ඇතුළත් කරන්න (උදා: 300.00 හෝ 300.50).")
+        else:
+            existing_df = load_transactions()[TX_COLS]
+            next_id = 1 if existing_df.empty else int(pd.to_numeric(existing_df["ID"], errors="coerce").max() or 0) + 1
+            new_row = pd.DataFrame([{
+                "ID": next_id,
+                "Date": str(check_date),
+                "Month_Key": str(check_date)[:7],
+                "Type": "ආදායම",
+                "Category": "මාසික සාමාජික මුදල්",
+                "Member_ID": sel_mid,
+                "Custom_Item": "",
+                "Description": fee_note.strip() if fee_note.strip() else f"{str(check_date)[:7]} මාසික සාමාජික මුදල්",
+                "Payment_Mode": fee_mode,
+                "Amount": float(fee_amount_now)
+            }])
+            updated_df = pd.concat([existing_df, new_row], ignore_index=True)
+            conn.update(worksheet="Transactions", data=updated_df)
+            st.cache_data.clear()
+            st.success(f"{sel_mem_lbl} ගේ රු. {fee_amount_now:,.2f} සාර්ථකව ඇතුළත් විය!")
 
     st.divider()
 
     st.subheader("2️⃣ වෙනත් ආදායම් සහ වියදම් ඇතුළත් කිරීම (මරණාධාර, දඩ, ණය, සීට්ටු, වෙනත්)")
 
-    c_top1, c_top2, c_top3 = st.columns(3)
-    with c_top1:
-        t_date = st.date_input("ගනුදෙනු දිනය", value=date.today(), key="gen_date")
-    with c_top2:
-        t_type = st.selectbox("ගනුදෙනු වර්ගය", ["ආදායම", "වියදම"], key="gen_type")
-    with c_top3:
-        cat_list = [c for c in INCOME_CATEGORIES if c != "මාසික සාමාජික මුදල්"] if t_type == "ආදායම" else EXPENSE_CATEGORIES
-        category = st.selectbox("කාණ්ඩය", cat_list, key="gen_cat")
+    with st.form("general_tx_form", clear_on_submit=False):
+        c_top1, c_top2, c_top3 = st.columns(3)
+        with c_top1:
+            t_date = st.date_input("ගනුදෙනු දිනය", value=date.today())
+        with c_top2:
+            t_type = st.selectbox("ගනුදෙනු වර්ගය", ["ආදායම", "වියදම"])
+        with c_top3:
+            all_cats = [c for c in INCOME_CATEGORIES if c != "මාසික සාමාජික මුදල්"] + [c for c in EXPENSE_CATEGORIES if c not in INCOME_CATEGORIES]
+            category = st.selectbox("කාණ්ඩය", all_cats)
 
-    is_other = (category == "වෙනත් (Other)")
-    custom_item = ""
-    if is_other:
         custom_item = st.text_input(
-            "අදාළ ආදායමේ / වියදමේ නම *",
-            placeholder="උදා: සමිති ශාලා කුලී / උත්සව වියදම",
-            key="gen_custom"
+            "අදාළ ආදායමේ / වියදමේ නම ('වෙනත් (Other)' තේරූ විට අනිවාර්යයි)",
+            placeholder="උදා: සමිති ශාලා කුලී / උත්සව වියදම"
         )
 
-    c_mid1, c_mid2, c_mid3 = st.columns(3)
-    with c_mid1:
-        selected_member_lbl = st.selectbox("සාමාජික අංකය සහ නම (අදාළ නම්)", all_options, key="gen_mem")
-        member_id = label_to_id.get(selected_member_lbl, "අදාළ නොවේ (N/A)")
-    with c_mid2:
-        payment_mode = st.radio("ගෙවීම් ක්‍රමය", ["අතේ මුදල්", "බැංකු ගිණුම"], horizontal=True, key="gen_mode")
-    with c_mid3:
-        amt_raw = st.text_input(
-            "මුදල (රු. — සත සමඟ, උදා: 150.25)",
-            value="0.00",
-            key="gen_amt_txt"
+        c_mid1, c_mid2, c_mid3 = st.columns(3)
+        with c_mid1:
+            selected_member_lbl = st.selectbox("සාමාජික අංකය සහ නම (අදාළ නම්)", all_options)
+            member_id = label_to_id.get(selected_member_lbl, "අදාළ නොවේ (N/A)")
+        with c_mid2:
+            payment_mode = st.radio("ගෙවීම් ක්‍රමය", ["අතේ මුදල්", "බැංකු ගිණුම"], horizontal=True)
+        with c_mid3:
+            amt_raw = st.text_input(
+                "මුදල (රු. — සත සමඟ, උදා: 150.25)",
+                value="0.00"
+            )
+
+        description = st.text_input(
+            "විස්තරය",
+            placeholder="වවුචර් අංකය / අමතර විස්තර"
         )
+
+        submitted_tx = st.form_submit_button("✅ ගනුදෙනුව ඇතුළත් කරන්න (Save Transaction)", use_container_width=True)
+
+    if submitted_tx:
         amount = parse_decimal_amount(amt_raw)
-
-    description = st.text_input(
-        "විස්තරය",
-        placeholder="වවුචර් අංකය / අමතර විස්තර",
-        key="gen_desc"
-    )
-
-    if st.button("✅ ගනුදෙනුව ඇතුළත් කරන්න (Save Transaction)", use_container_width=True):
+        is_other = (category == "වෙනත් (Other)")
         if amount is None or amount <= 0:
             st.error("කරුණාකර 0 ට වැඩි වලංගු මුදලක් ඇතුළත් කරන්න (උදා: 150.25).")
         elif is_other and not custom_item.strip():
@@ -498,7 +496,7 @@ def show_entry_form(members_df: pd.DataFrame):
                 "Type": t_type,
                 "Category": category,
                 "Member_ID": member_id,
-                "Custom_Item": custom_item.strip() if is_other else "",
+                "Custom_Item": custom_item.strip() if is_other else custom_item.strip(),
                 "Description": description.strip(),
                 "Payment_Mode": payment_mode,
                 "Amount": float(amount)
