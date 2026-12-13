@@ -1,29 +1,42 @@
 import streamlit as st
-import sqlite3
+from streamlit_gsheets import GSheetsConnection
 import pandas as pd
 from datetime import date
 import io
+import os
 
 # Page Configuration
-st.set_page_config(page_title="සමිති ගිණුම් පද්ධතිය", page_icon="📒", layout="wide")
+st.set_page_config(
+    page_title="සමිති ගිණුම් පද්ධතිය",
+    page_icon="logo.png" if os.path.exists("logo.png") else "📒",
+    layout="wide"
+)
 
-# Database Setup
-conn = sqlite3.connect('samithi_accounts.db', check_same_thread=False)
-c = conn.cursor()
+# Sidebar / Top App Logo
+if os.path.exists("logo.png"):
+    st.logo("logo.png", size="large")
 
-c.execute('''
-    CREATE TABLE IF NOT EXISTS transactions (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        t_date TEXT,
-        t_type TEXT,
-        category TEXT,
-        member_id TEXT,
-        description TEXT,
-        payment_mode TEXT,
-        amount REAL
-    )
-''')
-conn.commit()
+# Connect to Google Sheets
+conn = st.connection("gsheets", type=GSheetsConnection)
+
+# Helper function to read data
+def load_data():
+    df = conn.read(worksheet="Transactions", ttl=0)
+    if df is None or df.empty or len(df.columns) == 0:
+        return pd.DataFrame(columns=["ID", "Date", "Type", "Category", "Member_ID", "Description", "Payment_Mode", "Amount"])
+    df = df.dropna(how="all")
+    return df
+
+# Header with Logo helper
+def show_header(title_text):
+    if os.path.exists("logo.png"):
+        col_logo, col_title = st.columns([1, 7], vertical_alignment="center")
+        with col_logo:
+            st.image("logo.png", width=85)
+        with col_title:
+            st.title(title_text)
+    else:
+        st.title(title_text)
 
 # Check URL query parameters for Shared Form Mode
 query_params = st.query_params
@@ -62,23 +75,33 @@ def show_entry_form():
             if amount <= 0:
                 st.error("කරුණාකර නිවැරදි මුදලක් ඇතුළත් කරන්න!")
             else:
-                c.execute('''
-                    INSERT INTO transactions (t_date, t_type, category, member_id, description, payment_mode, amount)
-                    VALUES (?, ?, ?, ?, ?, ?, ?)
-                ''', (str(t_date), t_type, category, member_id, description, payment_mode, amount))
-                conn.commit()
+                existing_df = load_data()
+                next_id = 1 if existing_df.empty else int(pd.to_numeric(existing_df["ID"], errors="coerce").max() or 0) + 1
+                
+                new_row = pd.DataFrame([{
+                    "ID": next_id,
+                    "Date": str(t_date),
+                    "Type": t_type,
+                    "Category": category,
+                    "Member_ID": member_id,
+                    "Description": description,
+                    "Payment_Mode": payment_mode,
+                    "Amount": float(amount)
+                }])
+                
+                updated_df = pd.concat([existing_df, new_row], ignore_index=True)
+                conn.update(worksheet="Transactions", data=updated_df)
+                st.cache_data.clear()
                 st.success(f"සාර්ථකව ඇතුළත් විය! (රු. {amount:,.2f})")
 
 # --- MAIN APP LOGIC ---
 if is_form_only:
-    # Shared Link View (Only Form)
-    st.title("📒 සමිති දත්ත ඇතුළත් කිරීමේ පෝරමය")
+    show_header("📒 සමිති දත්ත ඇතුළත් කිරීමේ පෝරමය")
     st.info("ඔබ පිවිස සිටින්නේ දත්ත ඇතුළත් කිරීමේ අංශයට පමණි.")
     show_entry_form()
 
 else:
-    # Full Admin View
-    st.title("🏛️ සමිති ගිණුම් කළමනාකරණ පද්ධතිය")
+    show_header("🏛️ සමිති ගිණුම් කළමනාකරණ පද්ධතිය")
     
     tab1, tab2, tab3, tab4 = st.tabs([
         "📊 සාරාංශය (Dashboard)", 
@@ -87,28 +110,29 @@ else:
         "🔗 WhatsApp Share ලින්ක්"
     ])
 
-    # Load Data
-    df = pd.read_sql_query("SELECT * FROM transactions ORDER BY t_date DESC, id DESC", conn)
+    df = load_data()
+    if not df.empty:
+        df["Amount"] = pd.to_numeric(df["Amount"], errors="coerce").fillna(0.0)
+        df = df.sort_values(by=["Date", "ID"], ascending=[False, False])
 
     # TAB 1: DASHBOARD
     with tab1:
         if df.empty:
             st.warning("තවමත් දත්ත ඇතුළත් කර නොමැත. 'දත්ත ඇතුළත් කිරීම' ටැබ් එකට ගොස් පළමු ගනුදෙනුව ඇතුළත් කරන්න.")
         else:
-            income_df = df[df['t_type'] == "ආදායමක් (Income)"]
-            expense_df = df[df['t_type'] == "වියදමක් (Expense)"]
+            income_df = df[df['Type'] == "ආදායමක් (Income)"]
+            expense_df = df[df['Type'] == "වියදමක් (Expense)"]
             
-            total_income = income_df['amount'].sum()
-            total_expense = expense_df['amount'].sum()
+            total_income = income_df['Amount'].sum()
+            total_expense = expense_df['Amount'].sum()
             net_balance = total_income - total_expense
 
-            # Cash vs Bank Breakdown
-            cash_in = income_df[income_df['payment_mode'] == "අතේ මුදල් (Cash)"]['amount'].sum()
-            cash_out = expense_df[expense_df['payment_mode'] == "අතේ මුදල් (Cash)"]['amount'].sum()
+            cash_in = income_df[income_df['Payment_Mode'] == "අතේ මුදල් (Cash)"]['Amount'].sum()
+            cash_out = expense_df[expense_df['Payment_Mode'] == "අතේ මුදල් (Cash)"]['Amount'].sum()
             cash_balance = cash_in - cash_out
 
-            bank_in = income_df[income_df['payment_mode'] == "බැංකු ගිණුම (Bank)"]['amount'].sum()
-            bank_out = expense_df[expense_df['payment_mode'] == "බැංකු ගිණුම (Bank)"]['amount'].sum()
+            bank_in = income_df[income_df['Payment_Mode'] == "බැංකු ගිණුම (Bank)"]['Amount'].sum()
+            bank_out = expense_df[expense_df['Payment_Mode'] == "බැංකු ගිණුම (Bank)"]['Amount'].sum()
             bank_balance = bank_in - bank_out
 
             col1, col2, col3 = st.columns(3)
@@ -122,7 +146,7 @@ else:
             c2.success(f"🏦 **බැංකු ශේෂය (Bank Balance):** රු. {bank_balance:,.2f}")
 
             st.subheader("කාණ්ඩ අනුව විස්තරය")
-            cat_summary = df.groupby(['t_type', 'category'])['amount'].sum().reset_index()
+            cat_summary = df.groupby(['Type', 'Category'])['Amount'].sum().reset_index()
             st.dataframe(cat_summary, use_container_width=True, hide_index=True)
 
     # TAB 2: DATA ENTRY
@@ -135,7 +159,6 @@ else:
         if not df.empty:
             st.dataframe(df, use_container_width=True, hide_index=True)
             
-            # Excel Download
             buffer = io.BytesIO()
             with pd.ExcelWriter(buffer, engine='openpyxl') as writer:
                 df.to_excel(writer, index=False, sheet_name='Accounts')
@@ -147,29 +170,20 @@ else:
                 mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
             )
             
-            # Delete wrong entry option
             with st.expander("🗑️ වැරදි දත්තයක් මකා දැමීමට (Delete Entry)"):
                 del_id = st.number_input("මකා දැමිය යුතු පේළියේ ID අංකය", min_value=1, step=1)
                 if st.button("Delete Record"):
-                    c.execute("DELETE FROM transactions WHERE id=?", (del_id,))
-                    conn.commit()
+                    remaining_df = df[pd.to_numeric(df["ID"], errors="coerce") != del_id]
+                    conn.update(worksheet="Transactions", data=remaining_df)
+                    st.cache_data.clear()
                     st.warning(f"ID {del_id} මකා දමන ලදී. කරුණාකර පිටුව Refresh කරන්න.")
         else:
             st.info("දත්ත නොමැත.")
 
     # TAB 4: SHARE LINK INSTRUCTIONS
     with tab4:
-        st.subheader("🔗 WhatsApp හරහා Form එක Share කරන ආකාරය")
+        st.subheader("🔗 ස්ථිර WhatsApp Share ලින්ක් එක")
+        st.code("https://samithi-system-duyjlqcykegqr2k7keqjsd.streamlit.app/?mode=form")
         st.markdown("""
-        1. **එකම Wi-Fi / Hotspot එකක සිටී නම්:**
-           පහළ Terminal එකේ පෙන්වන `Network URL` එක අගට **`/?mode=form`** යන්න එකතු කර WhatsApp කරන්න.
-           *උදාහරණයක් ලෙස:* `http://192.168.1.5:8501/?mode=form`
-           
-        2. **දුර සිටින අයට WhatsApp කිරීමට (Internet හරහා):**
-           ඔබේ පරිගණකයේ Command Prompt (CMD) එක ඕපන් කර පහත විධානය (Command) ටයිප් කර Enter කරන්න:
-           ```bash
-           ssh -R 80:localhost:8501 nokey@localhost.run
-           ```
-           එවිට ලැබෙන `https://xxxx.lhr.life` වැනි ලින්ක් එක අගට **`/?mode=form`** එකතු කර WhatsApp හරහා යවන්න.
-           *(උදා: `https://xxxx.lhr.life/?mode=form`)*
+        ඉහත ලින්ක් එක Copy කර ඕනෑම අයෙකුට WhatsApp කරන්න. ඔබේ පරිගණකය Off කර තිබුණද, ඕනෑම වේලාවක මෙම ලින්ක් එක හරහා දත්ත ඇතුළත් කළ හැකි අතර සියලුම දත්ත ඔබේ **Google Sheet** එකේ සුරක්ෂිතව තැන්පත් වේ.
         """)
