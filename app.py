@@ -507,6 +507,22 @@ def show_entry_form(members_df: pd.DataFrame):
             st.success(f"සාර්ථකව ඇතුළත් විය! (ID #{next_id} — රු. {amount:,.2f})")
 
 
+def _sync_quick_opening_fields_for_member(mid: str):
+    d_df = st.session_state.get("opening_draft_df", _default_members_df())
+    matched = d_df[d_df["Member_ID"].astype(str).str.strip() == mid]
+    if not matched.empty:
+        mrow = matched.iloc[0]
+        st.session_state["q_open_name"] = str(mrow.get("Name", mid))
+        st.session_state["q_open_sdate"] = str(mrow.get("Start_Date", str(date.today())))
+        st.session_state["q_open_paid"] = f"{float(mrow.get('Opening_Paid', 0.0)):.2f}"
+        st.session_state["q_open_exp"] = f"{float(mrow.get('Opening_Expected', 0.0)):.2f}"
+    else:
+        st.session_state["q_open_name"] = mid
+        st.session_state["q_open_sdate"] = str(date.today())
+        st.session_state["q_open_paid"] = "0.00"
+        st.session_state["q_open_exp"] = "0.00"
+
+
 @st.fragment
 def show_opening_and_members_tab(members_df: pd.DataFrame, opening_acc_df: pd.DataFrame):
     if "opening_draft_df" not in st.session_state:
@@ -516,6 +532,20 @@ def show_opening_and_members_tab(members_df: pd.DataFrame, opening_acc_df: pd.Da
         st.session_state["acc_draft_df"] = opening_acc_df.copy()
 
     draft_df = st.session_state["opening_draft_df"]
+    _, member_only_options, _, label_to_id = member_label_map(draft_df)
+
+    default_lbl = member_only_options[0]
+    default_mid = label_to_id.get(default_lbl, "M01")
+
+    if "q_open_member_sel" not in st.session_state:
+        st.session_state["q_open_member_sel"] = default_lbl
+    if "q_open_name" not in st.session_state:
+        _sync_quick_opening_fields_for_member(label_to_id.get(st.session_state["q_open_member_sel"], default_mid))
+
+    def _on_member_dropdown_change():
+        chosen_lbl = st.session_state.get("q_open_member_sel", default_lbl)
+        chosen_mid = label_to_id.get(chosen_lbl, default_mid)
+        _sync_quick_opening_fields_for_member(chosen_mid)
 
     st.subheader("⚙️ හැම ගිණුමකටම සහ සාමාජිකයින්ට ආරම්භක ශේෂ (Opening Balances) ඇතුළත් කිරීම")
     st.info("💡 ඔබ ඇතුළත් කරන ආරම්භක ශේෂ Draft එකේ රැඳෙනවා — එය auto clear වෙන්නේ නැහැ. සියල්ල දැමූ පසු **Google Sheet එකට Save කරන්න** බොත්තම ඔබන්න.")
@@ -545,26 +575,24 @@ def show_opening_and_members_tab(members_df: pd.DataFrame, opening_acc_df: pd.Da
 
     st.divider()
 
-    # 2. Quick Member Opening Form (no auto-clear until saved)
+    # 2. Quick Member Opening Selector OUTSIDE form so switching member updates details immediately
     st.markdown("#### 2. සාමාජිකයින්ගේ ආරම්භක ශේෂ පහසුවෙන් ඇතුළත් කිරීම (Draft)")
-    _, member_only_options, _, label_to_id = member_label_map(draft_df)
+    st.selectbox(
+        "සාමාජිකයා තෝරන්න (තෝරපු සැණින් අදාළ නම සහ විස්තර පහළින් පෙන්වයි)",
+        member_only_options,
+        key="q_open_member_sel",
+        on_change=_on_member_dropdown_change
+    )
+    q_mid = label_to_id.get(st.session_state["q_open_member_sel"], default_mid)
 
     with st.form("quick_member_opening_form", clear_on_submit=False):
-        q1, q2, q3 = st.columns(3)
+        q1, q2 = st.columns(2)
         with q1:
-            q_mem_lbl = st.selectbox("සාමාජිකයා තෝරන්න", member_only_options)
-            q_mid = label_to_id.get(q_mem_lbl, "M01")
-            cur_mrow = draft_df[draft_df["Member_ID"] == q_mid]
-            cur_name = str(cur_mrow.iloc[0]["Name"]) if not cur_mrow.empty else q_mid
-            cur_paid = float(cur_mrow.iloc[0]["Opening_Paid"]) if not cur_mrow.empty else 0.0
-            cur_exp = float(cur_mrow.iloc[0]["Opening_Expected"]) if not cur_mrow.empty else 0.0
-            cur_sdate = str(cur_mrow.iloc[0]["Start_Date"]) if not cur_mrow.empty else str(date.today())
+            q_name = st.text_input("සාමාජිකයාගේ නම", key="q_open_name")
+            q_sdate = st.text_input("ආරම්භක දිනය (YYYY-MM-DD)", key="q_open_sdate")
         with q2:
-            q_name = st.text_input("සාමාජිකයාගේ නම", value=cur_name)
-            q_sdate = st.text_input("ආරම්භක දිනය (YYYY-MM-DD)", value=cur_sdate)
-        with q3:
-            q_paid_raw = st.text_input("ආරම්භක දුන් මුදල (රු. — සත සමඟ)", value=f"{cur_paid:.2f}")
-            q_exp_raw = st.text_input("ආරම්භක තිබිය යුතු මුදල (රු. — සත සමඟ)", value=f"{cur_exp:.2f}")
+            q_paid_raw = st.text_input("ආරම්භක දුන් මුදල (රු. — සත සමඟ)", key="q_open_paid")
+            q_exp_raw = st.text_input("ආරම්භක තිබිය යුතු මුදල (රු. — සත සමඟ)", key="q_open_exp")
 
         q_add_btn = st.form_submit_button("➕ මෙම සාමාජිකයාගේ ආරම්භක ශේෂ Draft එකට යොදන්න", use_container_width=True)
 
@@ -576,22 +604,24 @@ def show_opening_and_members_tab(members_df: pd.DataFrame, opening_acc_df: pd.Da
         else:
             d_copy = st.session_state["opening_draft_df"].copy()
             mask = d_copy["Member_ID"].astype(str).str.strip() == q_mid
+            clean_name = q_name.strip() if q_name.strip() else q_mid
+            clean_sdate = q_sdate.strip() if q_sdate.strip() else str(date.today())
             if mask.any():
-                d_copy.loc[mask, "Name"] = q_name.strip() if q_name.strip() else q_mid
+                d_copy.loc[mask, "Name"] = clean_name
                 d_copy.loc[mask, "Opening_Paid"] = float(p_val)
                 d_copy.loc[mask, "Opening_Expected"] = float(e_val)
-                d_copy.loc[mask, "Start_Date"] = q_sdate.strip() if q_sdate.strip() else str(date.today())
+                d_copy.loc[mask, "Start_Date"] = clean_sdate
             else:
                 new_m = pd.DataFrame([{
                     "Member_ID": q_mid,
-                    "Name": q_name.strip() if q_name.strip() else q_mid,
+                    "Name": clean_name,
                     "Opening_Paid": float(p_val),
                     "Opening_Expected": float(e_val),
-                    "Start_Date": q_sdate.strip() if q_sdate.strip() else str(date.today())
+                    "Start_Date": clean_sdate
                 }])
                 d_copy = pd.concat([d_copy, new_m], ignore_index=True)
             st.session_state["opening_draft_df"] = _clean_members_df(d_copy)
-            st.success(f"{q_mid} ({q_name}) ගේ ආරම්භක ශේෂ Draft එකේ Update විය! (Google Sheet එකට Save කිරීමට පහළ Save බොත්තම ඔබන්න)")
+            st.success(f"{q_mid} ({clean_name}) ගේ ආරම්භක ශේෂ Draft එකේ Update විය! (Google Sheet එකට Save කිරීමට පහළ Save බොත්තම ඔබන්න)")
 
     # 3. Full Table Editor backed by Draft Session State
     st.markdown("#### 3. සම්පූර්ණ සාමාජික ලැයිස්තුව (එකතු කිරීම / වෙනස් කිරීම / අයින් කිරීම)")
@@ -625,10 +655,12 @@ def show_opening_and_members_tab(members_df: pd.DataFrame, opening_acc_df: pd.Da
                 conn.update(worksheet="Members", data=cleaned_to_save[MEMBER_COLS])
                 st.cache_data.clear()
                 st.session_state["opening_draft_df"] = cleaned_to_save.copy()
+                _sync_quick_opening_fields_for_member(q_mid)
                 st.success("සියලු සාමාජික ආරම්භක ශේෂ Google Sheet එකේ සාර්ථකව Save විය!")
     with s_col2:
         if st.button("↩️ Draft Reset කරන්න", use_container_width=True):
             st.session_state["opening_draft_df"] = _clean_members_df(load_members()).copy()
+            _sync_quick_opening_fields_for_member(q_mid)
             st.rerun()
 
     with st.expander("🗑️ Dropdown එකෙන් සාමාජිකයෙක් Draft එකෙන් අයින් කරන්න"):
@@ -860,6 +892,6 @@ else:
     st.divider()
     if st.button("🔄 දත්ත නැවත පූරණය කරන්න"):
         st.cache_data.clear()
-        st.session_state.pop("opening_draft_df", None)
-        st.session_state.pop("acc_draft_df", None)
+        for k in ("opening_draft_df", "acc_draft_df", "q_open_member_sel", "q_open_name", "q_open_sdate", "q_open_paid", "q_open_exp"):
+            st.session_state.pop(k, None)
         st.rerun()
