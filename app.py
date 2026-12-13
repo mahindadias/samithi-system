@@ -245,10 +245,6 @@ def get_rate_for_month(ym: str, fee_rates_df: pd.DataFrame) -> float:
 
 
 def get_target_fee_for_month(ym: str, fee_rates_df: pd.DataFrame) -> float:
-    """
-    Return the target membership fee amount ('තිබිය යුතු සාමාජික මුදල') for a given month YYYY-MM.
-    Uses Target_Basis_Fee if set for that month/earlier; otherwise carries forward previous target + Monthly_Fee.
-    """
     clean_r = _clean_fee_rates_df(fee_rates_df)
     applicable = clean_r[clean_r["Effective_Month"] <= ym[:7]]
     if not applicable.empty:
@@ -311,14 +307,6 @@ def parse_decimal_amount(raw_val: str):
 
 
 def build_monthly_member_ledger_df(members_df: pd.DataFrame, df: pd.DataFrame, target_ym: str, fee_rates_df: pd.DataFrame) -> pd.DataFrame:
-    """
-    Build the member ledger table matching the structure:
-    1) Previous month balance (ඔක්තෝම්බර් මාසය වන විට තිබෙන සාමාජික මුදල / Opening + prior months)
-    2) Target fee for selected month (නොවැම්බර් මාසයේ තිබිය යුතු මුළු සාමාජික මුදල)
-    3) Paid in selected month (සාමාජිකයින් ගෙවන ලද මුදල - entered separately)
-    4) Updated balance in selected month (නොවැම්බර් මාසය වන විට තිබෙන සාමාජික මුදල = Prev + Paid)
-    5) Surplus / Deficit (අතිරික්තය / ඌණතාවය = Updated - Target)
-    """
     prev_ym = previous_month_ym(target_ym)
     month_end_str = f"{target_ym}-31"
     prev_month_end_str = f"{prev_ym}-31"
@@ -587,24 +575,9 @@ def show_entry_form(members_df: pd.DataFrame, fee_rates_df: pd.DataFrame):
             st.success(f"සාර්ථකව ඇතුළත් විය! (ID #{next_id} — රු. {amount:,.2f})")
 
 
-def _sync_quick_opening_fields_for_member(mid: str):
-    d_df = st.session_state.get("opening_draft_df", _default_members_df())
-    matched = d_df[d_df["Member_ID"].astype(str).str.strip() == mid]
-    if not matched.empty:
-        mrow = matched.iloc[0]
-        st.session_state["q_open_name"] = str(mrow.get("Name", mid))
-        st.session_state["q_open_sdate"] = str(mrow.get("Start_Date", str(date.today())))
-        st.session_state["q_open_paid"] = f"{float(mrow.get('Opening_Paid', 0.0)):.2f}"
-    else:
-        st.session_state["q_open_name"] = mid
-        st.session_state["q_open_sdate"] = str(date.today())
-        st.session_state["q_open_paid"] = "0.00"
-
-
-@st.fragment
 def show_opening_and_members_tab(members_df: pd.DataFrame, fee_rates_df: pd.DataFrame, opening_acc_df: pd.DataFrame):
-    if "opening_draft_df" not in st.session_state:
-        st.session_state["opening_draft_df"] = _clean_members_df(members_df).copy()
+    if "all_opening_draft" not in st.session_state:
+        st.session_state["all_opening_draft"] = _clean_members_df(members_df).copy()
 
     if "fee_rates_draft_df" not in st.session_state:
         st.session_state["fee_rates_draft_df"] = _clean_fee_rates_df(fee_rates_df).copy()
@@ -612,30 +585,11 @@ def show_opening_and_members_tab(members_df: pd.DataFrame, fee_rates_df: pd.Data
     if "acc_draft_df" not in st.session_state:
         st.session_state["acc_draft_df"] = opening_acc_df.copy()
 
-    draft_df = st.session_state["opening_draft_df"]
-    _, member_only_options, _, label_to_id = member_label_map(draft_df)
-
-    default_lbl = member_only_options[0]
-    default_mid = label_to_id.get(default_lbl, "M01")
-
-    if "q_open_member_sel" not in st.session_state:
-        st.session_state["q_open_member_sel"] = default_lbl
-    if "q_open_name" not in st.session_state:
-        _sync_quick_opening_fields_for_member(label_to_id.get(st.session_state["q_open_member_sel"], default_mid))
-
-    def _on_member_dropdown_change():
-        chosen_lbl = st.session_state.get("q_open_member_sel", default_lbl)
-        chosen_mid = label_to_id.get(chosen_lbl, default_mid)
-        _sync_quick_opening_fields_for_member(chosen_mid)
-
     st.subheader("⚙️ මහා සභා මාසික ගාස්තුව, ගිණුම් ශේෂ සහ සාමාජික ආරම්භක දත්ත")
+    st.info("💡 සියලුම සාමාජිකයින්ගේ ආරම්භක මුදල් පහළ වගුවේ **එකදිගට පහළට දාගෙන යන්න** — කිසිවක් clear වෙන්නේ නැහැ. **අන්තිමටම** පහළ තියෙන **`💾 සියලුම දත්ත එකවර Save කරන්න`** බොත්තම ඔබන්න!")
 
     # 1. General Meeting Monthly Fee & Target Schedule
     st.markdown("#### 1. මහා සභාවෙන් තීරණය කරන මාසික සාමාජික ගාස්තුව සහ මාසයේ තිබිය යුතු මුදල")
-    st.caption(
-        "• මහා සභාවෙන් වෙනස් කරනකම් `Monthly_Fee` (මාසික සාමාජික ගාස්තුව) ස්වයංක්‍රීයව එකතු වේ.\n"
-        "• `Target_Basis_Fee` මගින් එම මාසයේ 'තිබිය යුතු මුළු සාමාජික මුදල' (උදා: `28700.00`) සකසන්න; මහා සභාවෙන් වෙනස් කළොත් අලුත් මාසය (`YYYY-MM`) එක් කර Save කරන්න."
-    )
     edited_rates = st.data_editor(
         st.session_state["fee_rates_draft_df"],
         use_container_width=True,
@@ -644,18 +598,11 @@ def show_opening_and_members_tab(members_df: pd.DataFrame, fee_rates_df: pd.Data
         key="fee_rates_editor_draft",
         column_config={
             "Effective_Month": st.column_config.TextColumn("මාසය (YYYY-MM)"),
-            "Monthly_Fee": st.column_config.NumberColumn("මාසික සාමාජික මුදල (රු.)", min_value=0.0, step=0.01, format="%.2f"),
+            "Monthly_Fee": st.column_config.NumberColumn("මාසික සාමාජික ගාස්තුව (රු.)", min_value=0.0, step=0.01, format="%.2f"),
             "Target_Basis_Fee": st.column_config.NumberColumn("මාසයේ තිබිය යුතු මුළු මුදල (රු.)", min_value=0.0, step=0.01, format="%.2f")
         }
     )
     st.session_state["fee_rates_draft_df"] = edited_rates.copy()
-
-    if st.button("💾 මාසික ගාස්තු සටහන Save කරන්න", key="save_fee_rates_btn"):
-        cleaned_rates = _clean_fee_rates_df(st.session_state["fee_rates_draft_df"])
-        conn.update(worksheet="Fee_Rates", data=cleaned_rates[FEE_RATE_COLS])
-        st.cache_data.clear()
-        st.session_state["fee_rates_draft_df"] = cleaned_rates.copy()
-        st.success("මාසික ගාස්තු සටහන සාර්ථකව Save විය!")
 
     st.divider()
 
@@ -674,69 +621,21 @@ def show_opening_and_members_tab(members_df: pd.DataFrame, fee_rates_df: pd.Data
     )
     st.session_state["acc_draft_df"] = edited_acc.copy()
 
-    if st.button("💾 ගිණුම් ආරම්භක ශේෂ Save කරන්න", key="save_acc_btn"):
-        cleaned_acc = st.session_state["acc_draft_df"].copy()
-        cleaned_acc["Amount"] = pd.to_numeric(cleaned_acc["Amount"], errors="coerce").fillna(0.0).round(2)
-        conn.update(worksheet="Opening_Accounts", data=cleaned_acc[OPENING_ACC_COLS])
-        st.cache_data.clear()
-        st.session_state["acc_draft_df"] = cleaned_acc[OPENING_ACC_COLS].copy()
-        st.success("ගිණුම්වල ආරම්භක ශේෂ සාර්ථකව Google Sheet එකේ Save විය!")
-
     st.divider()
 
-    # 3. Quick Member Opening Form
-    st.markdown("#### 3. සාමාජිකයින්ගේ ආරම්භක මුදල සහ නම ඇතුළත් කිරීම (Draft)")
-    st.selectbox(
-        "සාමාජිකයා තෝරන්න (තෝරපු සැණින් අදාළ නම සහ විස්තර පහළින් පෙන්වයි)",
-        member_only_options,
-        key="q_open_member_sel",
-        on_change=_on_member_dropdown_change
+    # 3. All Members Opening Balances Table (Enter all the way down, NO clear, Save once at the end)
+    st.markdown("#### 3. සියලුම සාමාජිකයින්ගේ ආරම්භක මුදල් එකදිගට ඇතුළත් කිරීම (Draft)")
+    st.caption(
+        "• සෑම සාමාජිකයෙකුගේම `නම`, `ආරම්භක මුදල (රු.)`, සහ `ආරම්භක දිනය` පහළ වගුවේ එකදිගට enter කරන්න.\n"
+        "• අලුත් සාමාජිකයෙක් එක් කරන්න වගුවේ පහළින් `+` ඔබන්න."
     )
-    q_mid = label_to_id.get(st.session_state["q_open_member_sel"], default_mid)
 
-    with st.form("quick_member_opening_form", clear_on_submit=False):
-        q1, q2, q3 = st.columns(3)
-        with q1:
-            q_name = st.text_input("සාමාජිකයාගේ නම", key="q_open_name")
-        with q2:
-            q_sdate = st.text_input("ආරම්භක දිනය (YYYY-MM-DD)", key="q_open_sdate")
-        with q3:
-            q_paid_raw = st.text_input("ආරම්භක සාමාජික මුදල (රු. — සත සමඟ)", key="q_open_paid")
-
-        q_add_btn = st.form_submit_button("➕ මෙම සාමාජිකයාගේ විස්තර Draft එකට යොදන්න", use_container_width=True)
-
-    if q_add_btn:
-        p_val = parse_decimal_amount(q_paid_raw)
-        if p_val is None or p_val < 0:
-            st.error("කරුණාකර වලංගු මුදල් අගයක් ඇතුළත් කරන්න (උදා: 0.00 හෝ 28607.00).")
-        else:
-            d_copy = st.session_state["opening_draft_df"].copy()
-            mask = d_copy["Member_ID"].astype(str).str.strip() == q_mid
-            clean_name = q_name.strip() if q_name.strip() else q_mid
-            clean_sdate = q_sdate.strip() if q_sdate.strip() else str(date.today())
-            if mask.any():
-                d_copy.loc[mask, "Name"] = clean_name
-                d_copy.loc[mask, "Opening_Paid"] = float(p_val)
-                d_copy.loc[mask, "Start_Date"] = clean_sdate
-            else:
-                new_m = pd.DataFrame([{
-                    "Member_ID": q_mid,
-                    "Name": clean_name,
-                    "Opening_Paid": float(p_val),
-                    "Start_Date": clean_sdate
-                }])
-                d_copy = pd.concat([d_copy, new_m], ignore_index=True)
-            st.session_state["opening_draft_df"] = _clean_members_df(d_copy)
-            st.success(f"{q_mid} ({clean_name}) ගේ විස්තර Draft එකේ Update විය! (Google Sheet එකට Save කිරීමට පහළ Save බොත්තම ඔබන්න)")
-
-    # 4. Full Member Table Editor (Draft)
-    st.markdown("#### 4. සම්පූර්ණ සාමාජික ලැයිස්තුව (එකතු කිරීම / වෙනස් කිරීම / අයින් කිරීම)")
     edited_members = st.data_editor(
-        st.session_state["opening_draft_df"],
+        st.session_state["all_opening_draft"],
         use_container_width=True,
         hide_index=True,
         num_rows="dynamic",
-        key="members_editor_draft",
+        key="all_members_opening_editor",
         column_config={
             "Member_ID": st.column_config.TextColumn("සාමාජික අංකය"),
             "Name": st.column_config.TextColumn("සාමාජිකයාගේ නම"),
@@ -744,38 +643,36 @@ def show_opening_and_members_tab(members_df: pd.DataFrame, fee_rates_df: pd.Data
             "Start_Date": st.column_config.TextColumn("ආරම්භක දිනය (YYYY-MM-DD)")
         }
     )
-    st.session_state["opening_draft_df"] = edited_members.copy()
+    st.session_state["all_opening_draft"] = edited_members.copy()
 
-    s_col1, s_col2 = st.columns([3, 1])
-    with s_col1:
-        if st.button("💾 සියලු සාමාජික දත්ත Google Sheet එකට Save කරන්න", type="primary", use_container_width=True):
-            cleaned_to_save = _clean_members_df(st.session_state["opening_draft_df"])
-            if cleaned_to_save.empty:
+    st.divider()
+
+    b1, b2 = st.columns([3, 1])
+    with b1:
+        if st.button("💾 සියලුම දත්ත එකවර Google Sheet එකට Save කරන්න", type="primary", use_container_width=True):
+            cleaned_members = _clean_members_df(st.session_state["all_opening_draft"])
+            cleaned_rates = _clean_fee_rates_df(st.session_state["fee_rates_draft_df"])
+            cleaned_acc = st.session_state["acc_draft_df"].copy()
+            cleaned_acc["Amount"] = pd.to_numeric(cleaned_acc["Amount"], errors="coerce").fillna(0.0).round(2)
+
+            if cleaned_members.empty:
                 st.error("අවම වශයෙන් එක් සාමාජිකයෙකුවත් තිබිය යුතුයි.")
             else:
-                conn.update(worksheet="Members", data=cleaned_to_save[MEMBER_COLS])
+                conn.update(worksheet="Members", data=cleaned_members[MEMBER_COLS])
+                conn.update(worksheet="Fee_Rates", data=cleaned_rates[FEE_RATE_COLS])
+                conn.update(worksheet="Opening_Accounts", data=cleaned_acc[OPENING_ACC_COLS])
                 st.cache_data.clear()
-                st.session_state["opening_draft_df"] = cleaned_to_save.copy()
-                _sync_quick_opening_fields_for_member(q_mid)
-                st.success("සියලු සාමාජික දත්ත Google Sheet එකේ සාර්ථකව Save විය!")
-    with s_col2:
-        if st.button("↩️ Draft Reset කරන්න", use_container_width=True):
-            st.session_state["opening_draft_df"] = _clean_members_df(load_members()).copy()
-            _sync_quick_opening_fields_for_member(q_mid)
-            st.rerun()
+                st.session_state["all_opening_draft"] = cleaned_members.copy()
+                st.session_state["fee_rates_draft_df"] = cleaned_rates.copy()
+                st.session_state["acc_draft_df"] = cleaned_acc[OPENING_ACC_COLS].copy()
+                st.success("✅ සියලුම සාමාජික ආරම්භක මුදල්, ගාස්තු සහ ගිණුම් ශේෂ Google Sheet එකේ සාර්ථකව Save විය!")
 
-    with st.expander("🗑️ Dropdown එකෙන් සාමාජිකයෙක් Draft එකෙන් අයින් කරන්න"):
-        _, rem_options, _, rem_label_to_id = member_label_map(st.session_state["opening_draft_df"])
-        del_mem_lbl = st.selectbox("අයින් කරන සාමාජිකයා", rem_options, key="del_mem_select")
-        if st.button("⚠️ තෝරාගත් සාමාජිකයා Draft එකෙන් අයින් කරන්න"):
-            del_mid = rem_label_to_id.get(del_mem_lbl, "")
-            curr_d = st.session_state["opening_draft_df"]
-            filtered_df = curr_d[curr_d["Member_ID"].astype(str).str.strip() != del_mid].copy()
-            if filtered_df.empty:
-                st.error("අවසාන සාමාජිකයා අයින් කරන්න බැහැ.")
-            else:
-                st.session_state["opening_draft_df"] = filtered_df.reset_index(drop=True)
-                st.success(f"{del_mem_lbl} Draft එකෙන් අයින් කරන ලදී! Google Sheet එකේ Save කිරීමට Save බොත්තම ඔබන්න.")
+    with b2:
+        if st.button("↩️ Sheet එකේ ඇති දත්ත වලට Reset කරන්න", use_container_width=True):
+            st.session_state["all_opening_draft"] = _clean_members_df(load_members()).copy()
+            st.session_state["fee_rates_draft_df"] = _clean_fee_rates_df(load_fee_rates()).copy()
+            st.session_state["acc_draft_df"] = load_opening_accounts().copy()
+            st.rerun()
 
 
 members_df = load_members()
@@ -977,26 +874,4 @@ else:
 
         st.divider()
 
-        st.markdown("#### 3. මුදල් පොත (Cash Book)")
-        p_cb = build_cash_book_df(df, round(p_cash_o + p_bank_o, 2))
-        if p_cb.empty:
-            st.write("මුදල් පොත් සටහන් නොමැත.")
-        else:
-            st.dataframe(p_cb, use_container_width=True, hide_index=True)
-
-        st.divider()
-
-        st.markdown("#### 4. සාමාජික ශේෂ / අතිරික්ත / ඌණතා වාර්තාව")
-        p_mem_sum = build_monthly_member_ledger_df(members_df, df, p_ym, fee_rates_df)
-        st.dataframe(p_mem_sum, use_container_width=True, hide_index=True)
-
-    with tabs[7]:
-        st.subheader("🔗 WhatsApp Form Link")
-        st.code("https://samithi-system-duyjlqcykegqr2k7keqjsd.streamlit.app/?mode=form")
-
-    st.divider()
-    if st.button("🔄 දත්ත නැවත පූරණය කරන්න"):
-        st.cache_data.clear()
-        for k in ("opening_draft_df", "fee_rates_draft_df", "acc_draft_df", "q_open_member_sel", "q_open_name", "q_open_sdate", "q_open_paid"):
-            st.session_state.pop(k, None)
-        st.rerun()
+        st.markdown("####
