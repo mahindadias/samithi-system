@@ -586,9 +586,8 @@ def show_opening_and_members_tab(members_df: pd.DataFrame, fee_rates_df: pd.Data
         st.session_state["acc_draft_df"] = opening_acc_df.copy()
 
     st.subheader("⚙️ මහා සභා මාසික ගාස්තුව, ගිණුම් ශේෂ සහ සාමාජික ආරම්භක දත්ත")
-    st.info("💡 සියලුම සාමාජිකයින්ගේ ආරම්භක මුදල් පහළ වගුවේ **එකදිගට පහළට දාගෙන යන්න** — කිසිවක් clear වෙන්නේ නැහැ. **අන්තිමටම** පහළ තියෙන **`💾 සියලුම දත්ත එකවර Save කරන්න`** බොත්තම ඔබන්න!")
+    st.info("💡 සියලුම සාමාජිකයින්ගේ ආරම්භක මුදල් පහළ වගුවේ **එකදිගට පහළට දාගෙන යන්න** — කිසිවක් clear වෙන්නේ නැහැ. **අන්තිමටම** පහළ තියෙන **`💾 සියලුම දත්ත එකවර Google Sheet එකට Save කරන්න`** බොත්තම ඔබන්න!")
 
-    # 1. General Meeting Monthly Fee & Target Schedule
     st.markdown("#### 1. මහා සභාවෙන් තීරණය කරන මාසික සාමාජික ගාස්තුව සහ මාසයේ තිබිය යුතු මුදල")
     edited_rates = st.data_editor(
         st.session_state["fee_rates_draft_df"],
@@ -606,7 +605,6 @@ def show_opening_and_members_tab(members_df: pd.DataFrame, fee_rates_df: pd.Data
 
     st.divider()
 
-    # 2. Opening Accounts Draft
     st.markdown("#### 2. සමිතියේ ගිණුම්වල ආරම්භක ශේෂ")
     edited_acc = st.data_editor(
         st.session_state["acc_draft_df"],
@@ -623,7 +621,6 @@ def show_opening_and_members_tab(members_df: pd.DataFrame, fee_rates_df: pd.Data
 
     st.divider()
 
-    # 3. All Members Opening Balances Table (Enter all the way down, NO clear, Save once at the end)
     st.markdown("#### 3. සියලුම සාමාජිකයින්ගේ ආරම්භක මුදල් එකදිගට ඇතුළත් කිරීම (Draft)")
     st.caption(
         "• සෑම සාමාජිකයෙකුගේම `නම`, `ආරම්භක මුදල (රු.)`, සහ `ආරම්භක දිනය` පහළ වගුවේ එකදිගට enter කරන්න.\n"
@@ -874,4 +871,26 @@ else:
 
         st.divider()
 
-        st.markdown("####
+        st.markdown("#### 3. මුදල් පොත (Cash Book)")
+        p_cb = build_cash_book_df(df, round(p_cash_o + p_bank_o, 2))
+        if p_cb.empty:
+            st.write("මුදල් පොත් සටහන් නොමැත.")
+        else:
+            st.dataframe(p_cb, use_container_width=True, hide_index=True)
+
+        st.divider()
+
+        st.markdown("#### 4. සාමාජික ශේෂ / අතිරික්ත / ඌණතා වාර්තාව")
+        p_mem_sum = build_monthly_member_ledger_df(members_df, df, p_ym, fee_rates_df)
+        st.dataframe(p_mem_sum, use_container_width=True, hide_index=True)
+
+    with tabs[7]:
+        st.subheader("🔗 WhatsApp Form Link")
+        st.code("https://samithi-system-duyjlqcykegqr2k7keqjsd.streamlit.app/?mode=form")
+
+    st.divider()
+    if st.button("🔄 දත්ත නැවත පූරණය කරන්න"):
+        st.cache_data.clear()
+        for k in ("all_opening_draft", "fee_rates_draft_df", "acc_draft_df"):
+            st.session_state.pop(k, None)
+        st.rerun()
