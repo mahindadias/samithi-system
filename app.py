@@ -1,4 +1,5 @@
 import streamlit as st
+import streamlit.components.v1 as components
 from streamlit_gsheets import GSheetsConnection
 import pandas as pd
 from datetime import date
@@ -580,6 +581,96 @@ def show_entry_form(members_df: pd.DataFrame, fee_rates_df: pd.DataFrame):
             st.success(f"සාර්ථකව ඇතුළත් විය! (ID #{next_id} — රු. {amount:,.2f})")
 
 
+def _inject_enter_and_arrow_key_navigation(num_cols: int = 4):
+    components.html(
+        f"""
+        <script>
+        (function() {{
+            const NUM_COLS = {num_cols};
+
+            function getParentDoc() {{
+                try {{
+                    return window.parent && window.parent.document ? window.parent.document : document;
+                }} catch (e) {{
+                    return document;
+                }}
+            }}
+
+            function attachNav() {{
+                const doc = getParentDoc();
+                const container = doc.getElementById("opening-grid-nav-marker");
+                if (!container) return;
+
+                let scope = container.parentElement;
+                for (let i = 0; i < 6 && scope; i++) {{
+                    const found = scope.querySelectorAll('input[type="text"]');
+                    if (found.length >= NUM_COLS) break;
+                    scope = scope.parentElement;
+                }}
+                if (!scope) scope = doc;
+
+                const inputs = Array.from(scope.querySelectorAll('input[type="text"]')).filter(
+                    el => !el.disabled && el.offsetParent !== null
+                );
+
+                inputs.forEach((el, idx) => {{
+                    if (el.dataset.navBound === "1") return;
+                    el.dataset.navBound = "1";
+
+                    el.addEventListener("keydown", function(e) {{
+                        const currentInputs = Array.from(scope.querySelectorAll('input[type="text"]')).filter(
+                            item => !item.disabled && item.offsetParent !== null
+                        );
+                        const i = currentInputs.indexOf(e.target);
+                        if (i === -1) return;
+
+                        let targetIdx = -1;
+                        if (e.key === "Enter") {{
+                            e.preventDefault();
+                            e.stopPropagation();
+                            targetIdx = i + 1;
+                        }} else if (e.key === "ArrowDown") {{
+                            e.preventDefault();
+                            targetIdx = i + NUM_COLS;
+                        }} else if (e.key === "ArrowUp") {{
+                            e.preventDefault();
+                            targetIdx = i - NUM_COLS;
+                        }} else if (e.key === "ArrowRight") {{
+                            const atEnd = e.target.selectionStart === e.target.value.length && e.target.selectionEnd === e.target.value.length;
+                            if (atEnd || e.ctrlKey || e.altKey) {{
+                                e.preventDefault();
+                                targetIdx = i + 1;
+                            }}
+                        }} else if (e.key === "ArrowLeft") {{
+                            const atStart = e.target.selectionStart === 0 && e.target.selectionEnd === 0;
+                            if (atStart || e.ctrlKey || e.altKey) {{
+                                e.preventDefault();
+                                targetIdx = i - 1;
+                            }}
+                        }}
+
+                        if (targetIdx >= 0 && targetIdx < currentInputs.length) {{
+                            const nextEl = currentInputs[targetIdx];
+                            nextEl.focus();
+                            try {{
+                                nextEl.select();
+                            }} catch (err) {{}}
+                            nextEl.scrollIntoView({{ block: "nearest", behavior: "smooth" }});
+                        }}
+                    }}, true);
+                }});
+            }}
+
+            attachNav();
+            const observer = new MutationObserver(() => attachNav());
+            observer.observe(getParentDoc().body, {{ childList: true, subtree: true }});
+        }})();
+        </script>
+        """,
+        height=0,
+    )
+
+
 def show_opening_and_members_tab(members_df: pd.DataFrame, fee_rates_df: pd.DataFrame, opening_acc_df: pd.DataFrame):
     if "extra_member_count" not in st.session_state:
         st.session_state["extra_member_count"] = 0
@@ -593,9 +684,11 @@ def show_opening_and_members_tab(members_df: pd.DataFrame, fee_rates_df: pd.Data
     total_rows = base_count + extra_cnt
 
     st.subheader("⚙️ මහා සභා මාසික ගාස්තුව, ගිණුම් ශේෂ සහ සාමාජික ආරම්භක දත්ත")
-    st.info("💡 දත්ත ලියලා **Enter** ඔබලා ඊළඟ box එකට ගියාට **කිසිම දෙයක් මැකෙන්නේ නැහැ**. සියලුම සාමාජිකයින්ගේ දත්ත පහළට දාගෙන ගිහින් **අන්තිමටම** **`💾 සියලුම දත්ත එකවර Google Sheet එකට Save කරන්න`** බොත්තම ඔබන්න!")
+    st.info("💡 **Enter** ඔබලා ඊළඟ box එකට යන්නත්, **Arrow Keys (↑ ↓ ← →)** වලින් boxes අතර යන්නත් පුළුවන් — කිසිවක් මැකෙන්නේ නැහැ! සියල්ල පහළට දාලා **අන්තිමටම** **`💾 සියලුම දත්ත එකවර Google Sheet එකට Save කරන්න`** ඔබන්න.")
 
-    # 1. Monthly Fee & Target Schedule (using plain inputs so Enter never wipes values)
+    st.markdown('<div id="opening-grid-nav-marker"></div>', unsafe_allow_html=True)
+
+    # 1. Monthly Fee & Target Schedule
     st.markdown("#### 1. මහා සභාවෙන් තීරණය කරන මාසික සාමාජික ගාස්තුව සහ මාසයේ තිබිය යුතු මුදල")
     clean_rates = _clean_fee_rates_df(fee_rates_df)
     r0 = clean_rates.iloc[0]
@@ -610,7 +703,7 @@ def show_opening_and_members_tab(members_df: pd.DataFrame, fee_rates_df: pd.Data
 
     st.divider()
 
-    # 2. Opening Accounts (using plain text_input so Enter never wipes values)
+    # 2. Opening Accounts
     st.markdown("#### 2. සමිතියේ ගිණුම්වල ආරම්භක ශේෂ")
     acc_inputs = []
     for idx_a, arow in opening_acc_df.iterrows():
@@ -627,9 +720,9 @@ def show_opening_and_members_tab(members_df: pd.DataFrame, fee_rates_df: pd.Data
 
     st.divider()
 
-    # 3. All Members Opening Balances Rows (No data_editor wipe on Enter!)
+    # 3. All Members Opening Balances Rows
     st.markdown("#### 3. සියලුම සාමාජිකයින්ගේ ආරම්භක මුදල් එකදිගට ඇතුළත් කිරීම")
-    st.caption("• එක් එක් සාමාජිකයාගේ `අංකය`, `නම`, `ආරම්භක මුදල (රු.)`, සහ `ආරම්භක දිනය` පහළට දාගෙන යන්න. Enter එබුවාට මැකෙන්නේ නැහැ.")
+    st.caption("• `Enter` ඔබා ඊළඟ box එකට යන්න; `↑` / `↓` / `←` / `→` Arrow keys වලින්ද rows/columns අතර ගමන් කරන්න පුළුවන්.")
 
     h1, h2, h3, h4 = st.columns([1.2, 3.0, 2.0, 1.8])
     h1.markdown("**සාමාජික අංකය**")
@@ -665,13 +758,15 @@ def show_opening_and_members_tab(members_df: pd.DataFrame, fee_rates_df: pd.Data
 
         member_input_rows.append((m_id_v, m_nm_v, m_pd_v, m_dt_v))
 
+    _inject_enter_and_arrow_key_navigation(num_cols=4)
+
     if st.button("➕ තව අලුත් සාමාජික row එකක් එක් කරන්න", key="add_extra_member_row_btn"):
         st.session_state["extra_member_count"] += 1
         st.rerun()
 
     st.divider()
 
-    # 4. Single Final Save Button (Only writes to Google Sheet when clicked)
+    # 4. Single Final Save Button
     if st.button("💾 සියලුම දත්ත එකවර Google Sheet එකට Save කරන්න", type="primary", use_container_width=True, key="final_save_all_btn"):
         parsed_rows = []
         bad_rows = []
