@@ -90,40 +90,79 @@ def _get_spreadsheet_id():
         return None
 
 
-def safe_update_worksheet(worksheet_name: str, df_data: pd.DataFrame, max_retries: int = 3):
-    """Updates worksheet with retry for transient API errors; auto-creates missing worksheet if needed."""
+def _open_gspread_sheet():
+    """Opens the gspread Spreadsheet object once to avoid repeated metadata read calls."""
+    spreadsheet_id = _get_spreadsheet_id()
+    client = getattr(conn, "client", None)
+    if spreadsheet_id and client and hasattr(client, "gc"):
+        if str(spreadsheet_id).startswith("http"):
+            return client.gc.open_by_url(spreadsheet_id)
+        return client.gc.open_by_key(spreadsheet_id)
+    return None
+
+
+def _write_df_to_gspread_worksheet(sh, worksheet_name: str, df_data: pd.DataFrame):
+    """Writes a DataFrame directly to a gspread worksheet using a single already-opened Spreadsheet."""
+    try:
+        ws = sh.worksheet(worksheet_name)
+    except Exception as err:
+        if "WorksheetNotFound" in str(err):
+            rows_needed = max(len(df_data) + 20, 100)
+            cols_needed = max(len(df_data.columns) + 5, 10)
+            ws = sh.add_worksheet(title=worksheet_name, rows=rows_needed, cols=cols_needed)
+        else:
+            raise
+
+    clean_df = df_data.fillna("")
+    rows_payload = [clean_df.columns.tolist()] + clean_df.values.tolist()
+    ws.clear()
+    ws.update(range_name="A1", values=rows_payload, value_input_option="USER_ENTERED")
+
+
+def batch_update_worksheets(sheet_map: dict, max_retries: int = 3):
+    """
+    Updates one or more worksheets using a SINGLE spreadsheet open call,
+    dramatically reducing Google Sheets API read requests and handling 429 rate limits.
+    """
     last_err = None
     for attempt in range(max_retries):
         try:
-            conn.update(worksheet=worksheet_name, data=df_data)
-            time.sleep(0.4)
-            return True, ""
+            sh = _open_gspread_sheet()
+            if sh is not None:
+                for ws_name, df_data in sheet_map.items():
+                    _write_df_to_gspread_worksheet(sh, ws_name, df_data)
+                    time.sleep(0.3)
+                return True, ""
+            else:
+                for ws_name, df_data in sheet_map.items():
+                    conn.update(worksheet=ws_name, data=df_data)
+                    time.sleep(0.5)
+                return True, ""
         except Exception as err:
             last_err = err
             err_str = str(err)
-            if "WorksheetNotFound" in err_str:
-                try:
-                    spreadsheet_id = _get_spreadsheet_id()
-                    client = getattr(conn, "client", None)
-                    if spreadsheet_id and client and hasattr(client, "gc"):
-                        sh = client.gc.open_by_key(spreadsheet_id)
-                        rows_needed = max(len(df_data) + 20, 100)
-                        cols_needed = max(len(df_data.columns) + 5, 10)
-                        sh.add_worksheet(title=worksheet_name, rows=rows_needed, cols=cols_needed)
-                        time.sleep(0.4)
-                        conn.update(worksheet=worksheet_name, data=df_data)
-                        return True, ""
-                except Exception as create_err:
-                    last_err = create_err
-            time.sleep(0.8 * (attempt + 1))
+            if "429" in err_str or "RATE_LIMIT_EXCEEDED" in err_str or "Quota exceeded" in err_str:
+                wait_sec = 12 * (attempt + 1)
+                time.sleep(wait_sec)
+            else:
+                time.sleep(1.5 * (attempt + 1))
 
     detail = str(last_err) if last_err else "Unknown Google Sheets API error"
-    hint = (
-        f"'{worksheet_name}' sheet එක Save කිරීමේදී Google Sheets APIError එකක් ආවා: {detail}\n"
-        "• Google Sheet එකේ Share → Service Account email එකට **Editor** permission තියෙනවද බලන්න.\n"
-        "• Google Cloud Console හි **Google Sheets API** සහ **Google Drive API** Enable කර තිබේදැයි පරීක්ෂා කරන්න."
-    )
+    if "429" in detail or "Quota exceeded" in detail:
+        hint = (
+            "Google Sheets API මිනිත්තුවක Read සීමාව (60 requests/min) තාවකාලිකව පිරී ඇත.\n"
+            "• කරුණාකර **තත්පර 30–60 ක් රැඳී සිට** නැවත Save button එක ඔබන්න (ඔබ ඇතුළත් කළ දත්ත මැකෙන්නේ නැත)."
+        )
+    else:
+        hint = (
+            f"Google Sheets Save කිරීමේදී දෝෂයක් ඇති විය: {detail}\n"
+            "• Google Sheet එකේ Share → Service Account email එකට **Editor** permission තියෙනවද බලන්න."
+        )
     return False, hint
+
+
+def safe_update_worksheet(worksheet_name: str, df_data: pd.DataFrame):
+    return batch_update_worksheets({worksheet_name: df_data})
 
 
 def show_header(title_text):
@@ -207,11 +246,11 @@ def _clean_members_df(mdf: pd.DataFrame) -> pd.DataFrame:
     return df_c[MEMBER_COLS].reset_index(drop=True)
 
 
-@st.cache_data(ttl=15)
+@st.cache_data(ttl=300, show_spinner=False)
 def load_members():
     default_members = _default_members_df()
     try:
-        mdf = conn.read(worksheet="Members", ttl=0)
+        mdf = conn.read(worksheet="Members", ttl=300)
         if mdf is None or mdf.empty or "Member_ID" not in mdf.columns:
             return default_members
         cleaned = _clean_members_df(mdf)
@@ -220,16 +259,16 @@ def load_members():
         return default_members
 
 
-@st.cache_data(ttl=15)
+@st.cache_data(ttl=300, show_spinner=False)
 def load_fee_rates():
     try:
-        fdf = conn.read(worksheet="Fee_Rates", ttl=0)
+        fdf = conn.read(worksheet="Fee_Rates", ttl=300)
         return _clean_fee_rates_df(fdf)
     except Exception:
         return _default_fee_rates_df()
 
 
-@st.cache_data(ttl=15)
+@st.cache_data(ttl=300, show_spinner=False)
 def load_opening_accounts():
     default_acc = pd.DataFrame([
         {"Account": "අතේ ඇති මුදල (Cash Opening)", "Amount": 0.00},
@@ -237,7 +276,7 @@ def load_opening_accounts():
         {"Account": "ණය නිලධාරියා සතු ණය ශේෂය (Loan Opening)", "Amount": 0.00},
     ])
     try:
-        adf = conn.read(worksheet="Opening_Accounts", ttl=0)
+        adf = conn.read(worksheet="Opening_Accounts", ttl=300)
         if adf is None or adf.empty or "Account" not in adf.columns:
             return default_acc
         adf = adf.dropna(subset=["Account"]).copy()
@@ -247,9 +286,10 @@ def load_opening_accounts():
         return default_acc
 
 
+@st.cache_data(ttl=300, show_spinner=False)
 def load_transactions():
     try:
-        df = conn.read(worksheet="Transactions", ttl=0)
+        df = conn.read(worksheet="Transactions", ttl=300)
         if df is None or df.empty or len(df.columns) == 0:
             return pd.DataFrame(columns=TX_COLS + ["Date_Str"])
         df = df.dropna(how="all").copy()
@@ -911,19 +951,15 @@ def show_opening_and_members_tab(members_df: pd.DataFrame, fee_rates_df: pd.Data
             acc_to_save = pd.DataFrame(acc_parsed)[OPENING_ACC_COLS]
             acc_to_save["Amount"] = pd.to_numeric(acc_to_save["Amount"], errors="coerce").fillna(0.00).round(2)
 
-            ok_m, err_m = safe_update_worksheet("Members", cleaned_members[MEMBER_COLS])
-            if not ok_m:
-                st.error(err_m)
-                return
+            with st.spinner("Google Sheet එකට දත්ත Save වෙමින් පවතී..."):
+                ok_all, err_all = batch_update_worksheets({
+                    "Members": cleaned_members[MEMBER_COLS],
+                    "Fee_Rates": rates_to_save[FEE_RATE_COLS],
+                    "Opening_Accounts": acc_to_save[OPENING_ACC_COLS],
+                })
 
-            ok_r, err_r = safe_update_worksheet("Fee_Rates", rates_to_save[FEE_RATE_COLS])
-            if not ok_r:
-                st.error(err_r)
-                return
-
-            ok_a, err_a = safe_update_worksheet("Opening_Accounts", acc_to_save[OPENING_ACC_COLS])
-            if not ok_a:
-                st.error(err_a)
+            if not ok_all:
+                st.error(err_all)
                 return
 
             st.cache_data.clear()
