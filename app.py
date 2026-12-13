@@ -2,7 +2,7 @@ import streamlit as st
 import streamlit.components.v1 as components
 from streamlit_gsheets import GSheetsConnection
 import pandas as pd
-from datetime import date
+from datetime import date, datetime
 import io
 import os
 import time
@@ -72,6 +72,22 @@ INCOME_CATEGORIES = [
 ]
 
 EXPENSE_CATEGORIES = [
+    "මරණාධාර ගෙවීම්",
+    "පරිත්‍යාග (වියදම්)",
+    "ණය නිලධාරියාට ණය මුදල් දීම",
+    "සීට්ටු මුදල් ගෙවීම",
+    "ලිපිද්‍රව්‍ය හා මුද්‍රණ",
+    "රැස්වීම් වියදම්",
+    "වෙනත් (Other)"
+]
+
+ALL_CATEGORIES = [
+    "මාසික සාමාජික මුදල්",
+    "මරණාධාර එකතු කිරීම්",
+    "දඩ මුදල්",
+    "පරිත්‍යාග (ආදායම්)",
+    "ණය පොලී ආදායම",
+    "සීට්ටු මුදල් (ආදායම්)",
     "මරණාධාර ගෙවීම්",
     "පරිත්‍යාග (වියදම්)",
     "ණය නිලධාරියාට ණය මුදල් දීම",
@@ -402,6 +418,13 @@ def fmt_dec(val) -> str:
     return f"{0.00 if parsed is None else parsed:.2f}"
 
 
+def _parse_date_safe(date_str: str) -> date:
+    try:
+        return datetime.strptime(str(date_str).strip()[:10], "%Y-%m-%d").date()
+    except Exception:
+        return date.today()
+
+
 def _decimal_column_config(df_target: pd.DataFrame):
     cfg = {}
     for col in df_target.columns:
@@ -685,6 +708,174 @@ def show_entry_form(members_df: pd.DataFrame, fee_rates_df: pd.DataFrame):
                 st.success(f"සාර්ථකව ඇතුළත් විය! (ID #{next_id} — රු. {amount:,.2f})")
             else:
                 st.error(err_msg)
+
+
+def show_entered_data_edit_section(df: pd.DataFrame, members_df: pd.DataFrame):
+    """Displays all entered transaction data right where you edit, and lets you edit any record cleanly."""
+    st.divider()
+    st.subheader("✏️ Enter කරපු Data ටික බලන්න & වැරදි තැන් Edit කරන්න")
+
+    if df.empty:
+        st.info("තවම කිසිදු ගනුදෙනුවක් Enter කරලා නැහැ.")
+        return
+
+    all_options, _, id_to_label, label_to_id = member_label_map(members_df)
+
+    view_df = df.sort_values(by=["Date_Str", "ID"], ascending=[False, False]).copy()
+    view_df["ID_Num"] = pd.to_numeric(view_df["ID"], errors="coerce")
+
+    search_q = st.text_input(
+        "🔍 Enter කරපු Data අතරින් සොයන්න (සාමාජික අංකය / නම / කාණ්ඩය / විස්තරය / මුදල)",
+        value="",
+        key="edit_data_search_box",
+        placeholder="උදා: M01 හෝ මරණාධාර හෝ 300.00"
+    ).strip()
+
+    if search_q:
+        q_low = search_q.lower()
+        mask = (
+            view_df["ID"].astype(str).str.lower().str.contains(q_low, na=False)
+            | view_df["Date_Str"].astype(str).str.lower().str.contains(q_low, na=False)
+            | view_df["Type"].astype(str).str.lower().str.contains(q_low, na=False)
+            | view_df["Category"].astype(str).str.lower().str.contains(q_low, na=False)
+            | view_df["Member_ID"].astype(str).str.lower().str.contains(q_low, na=False)
+            | view_df["Member_Display"].astype(str).str.lower().str.contains(q_low, na=False)
+            | view_df["Custom_Item"].astype(str).str.lower().str.contains(q_low, na=False)
+            | view_df["Description"].astype(str).str.lower().str.contains(q_low, na=False)
+            | view_df["Amount"].astype(str).str.lower().str.contains(q_low, na=False)
+        )
+        filtered_view = view_df[mask].copy()
+    else:
+        filtered_view = view_df.copy()
+
+    st.caption(f"• දැනට Enter කර ඇති Data ({len(filtered_view)} / {len(view_df)} සටහන් පෙන්වයි):")
+    display_cols_df = filtered_view[[
+        "ID", "Date_Str", "Type", "Category", "Member_Display",
+        "Custom_Item", "Description", "Payment_Mode", "Amount"
+    ]].rename(columns={
+        "Date_Str": "දිනය",
+        "Type": "වර්ගය",
+        "Category": "කාණ්ඩය",
+        "Member_Display": "සාමාජිකයා",
+        "Custom_Item": "වෙනත් නම",
+        "Description": "විස්තරය",
+        "Payment_Mode": "ගෙවීම් ක්‍රමය",
+        "Amount": "මුදල (රු.)"
+    })
+    st.dataframe(
+        display_cols_df,
+        use_container_width=True,
+        hide_index=True,
+        column_config=_decimal_column_config(display_cols_df)
+    )
+
+    if filtered_view.empty:
+        st.warning("සෙවූ වචනයට ගැළපෙන Data හමු වුණේ නැහැ.")
+        return
+
+    record_labels = []
+    label_to_record_idx = {}
+    for orig_idx, r in filtered_view.iterrows():
+        rec_id = r["ID"]
+        rec_id_str = str(int(rec_id)) if pd.notna(rec_id) else str(orig_idx)
+        lbl = (
+            f"ID #{rec_id_str} | {r['Date_Str']} | {r['Type']} | "
+            f"{r['Effective_Item']} | {r['Member_Display']} | රු. {fmt_dec(r['Amount'])}"
+        )
+        record_labels.append(lbl)
+        label_to_record_idx[lbl] = orig_idx
+
+    selected_rec_lbl = st.selectbox(
+        "✏️ Edit කිරීමට අවශ්‍ය Data සටහන තෝරන්න",
+        record_labels,
+        key="edit_record_selector"
+    )
+    target_orig_idx = label_to_record_idx[selected_rec_lbl]
+    target_row = df.loc[target_orig_idx]
+
+    cur_date = _parse_date_safe(target_row.get("Date_Str", str(date.today())))
+    cur_type = str(target_row.get("Type", "ආදායම")).strip()
+    type_options = ["ආදායම", "වියදම"]
+    type_idx = type_options.index(cur_type) if cur_type in type_options else 0
+
+    cur_cat = str(target_row.get("Category", ALL_CATEGORIES[0])).strip()
+    cat_list = list(ALL_CATEGORIES)
+    if cur_cat and cur_cat not in cat_list:
+        cat_list.append(cur_cat)
+    cat_idx = cat_list.index(cur_cat) if cur_cat in cat_list else 0
+
+    cur_mid = str(target_row.get("Member_ID", "අදාළ නොවේ (N/A)")).strip()
+    cur_mem_lbl = id_to_label.get(cur_mid, "අදාළ නොවේ (N/A)")
+    mem_idx = all_options.index(cur_mem_lbl) if cur_mem_lbl in all_options else 0
+
+    cur_mode = str(target_row.get("Payment_Mode", "අතේ මුදල්")).strip()
+    mode_options = ["අතේ මුදල්", "බැංකු ගිණුම"]
+    mode_idx = mode_options.index(cur_mode) if cur_mode in mode_options else 0
+
+    cur_custom = "" if str(target_row.get("Custom_Item", "")).lower() in ("nan", "none") else str(target_row.get("Custom_Item", ""))
+    cur_desc = "" if str(target_row.get("Description", "")).lower() in ("nan", "none") else str(target_row.get("Description", ""))
+    cur_amt_str = fmt_dec(target_row.get("Amount", 0.00))
+
+    st.markdown("##### තෝරාගත් සටහන Edit කරන්න:")
+    with st.form(f"edit_tx_form_{target_orig_idx}", clear_on_submit=False):
+        ec1, ec2, ec3 = st.columns(3)
+        with ec1:
+            e_date = st.date_input("ගනුදෙනු දිනය", value=cur_date, key=f"e_date_{target_orig_idx}")
+        with ec2:
+            e_type = st.selectbox("ගනුදෙනු වර්ගය", type_options, index=type_idx, key=f"e_type_{target_orig_idx}")
+        with ec3:
+            e_cat = st.selectbox("කාණ්ඩය", cat_list, index=cat_idx, key=f"e_cat_{target_orig_idx}")
+
+        ec4, ec5, ec6 = st.columns(3)
+        with ec4:
+            e_mem_lbl = st.selectbox("සාමාජික අංකය සහ නම", all_options, index=mem_idx, key=f"e_mem_{target_orig_idx}")
+            e_mid = label_to_id.get(e_mem_lbl, "අදාළ නොවේ (N/A)")
+        with ec5:
+            e_mode = st.radio("ගෙවීම් ක්‍රමය", mode_options, index=mode_idx, horizontal=True, key=f"e_mode_{target_orig_idx}")
+        with ec6:
+            e_amt_raw = st.text_input("මුදල (රු.)", value=cur_amt_str, key=f"e_amt_{target_orig_idx}")
+
+        ec7, ec8 = st.columns(2)
+        with ec7:
+            e_custom = st.text_input("වෙනත් ආදායමේ / වියදමේ නම", value=cur_custom, key=f"e_custom_{target_orig_idx}")
+        with ec8:
+            e_desc = st.text_input("විස්තරය", value=cur_desc, key=f"e_desc_{target_orig_idx}")
+
+        save_edit_btn = st.form_submit_button(
+            "💾 වෙනස්කම් Save කරන්න (Update Record)",
+            type="primary",
+            use_container_width=True
+        )
+
+    if save_edit_btn:
+        parsed_amt = parse_decimal_amount(e_amt_raw)
+        if parsed_amt is None or parsed_amt < 0:
+            st.error("කරුණාකර වලංගු මුදලක් ඇතුළත් කරන්න (උදා: 300.00 හෝ 300.50).")
+        elif e_cat == "වෙනත් (Other)" and not e_custom.strip():
+            st.error("'වෙනත් (Other)' තේරූ විට නම ඇතුළත් කරන්න.")
+        else:
+            full_tx_df = load_transactions()[TX_COLS].copy()
+            if target_orig_idx in full_tx_df.index:
+                full_tx_df.loc[target_orig_idx, "Date"] = str(e_date)
+                full_tx_df.loc[target_orig_idx, "Month_Key"] = str(e_date)[:7]
+                full_tx_df.loc[target_orig_idx, "Type"] = e_type
+                full_tx_df.loc[target_orig_idx, "Category"] = e_cat
+                full_tx_df.loc[target_orig_idx, "Member_ID"] = e_mid
+                full_tx_df.loc[target_orig_idx, "Custom_Item"] = e_custom.strip()
+                full_tx_df.loc[target_orig_idx, "Description"] = e_desc.strip()
+                full_tx_df.loc[target_orig_idx, "Payment_Mode"] = e_mode
+                full_tx_df.loc[target_orig_idx, "Amount"] = round(float(parsed_amt), 2)
+                full_tx_df["Amount"] = pd.to_numeric(full_tx_df["Amount"], errors="coerce").fillna(0.00).round(2)
+
+                ok_u, err_u = safe_update_worksheet("Transactions", full_tx_df)
+                if ok_u:
+                    st.cache_data.clear()
+                    st.success(f"✅ Data සටහන සාර්ථකව Edit/Update විය! (රු. {parsed_amt:,.2f})")
+                    st.rerun()
+                else:
+                    st.error(err_u)
+            else:
+                st.error("තෝරාගත් සටහන සොයාගත නොහැකි විය. පිටුව Refresh කරන්න.")
 
 
 def _inject_enter_and_arrow_key_navigation(num_cols: int = 4):
@@ -1081,6 +1272,8 @@ else:
                         st.warning(f"ID #{del_id} මකන ලදී. පිටුව Refresh කරන්න.")
                     else:
                         st.error(err_d)
+
+        show_entered_data_edit_section(df, members_df)
 
     with tabs[4]:
         st.subheader("📊 ආදායම් හා වියදම් ගිණුම")
