@@ -711,6 +711,7 @@ def compute_per_member_common_seettu_ledger(
         op_paid = round(open_paid_map.get(mid, 0.00), 2)
         as_of_ym = open_as_of_map.get(mid, "")
 
+        # ආරම්භක හිඟ ශේෂය දැම්මම ඊළඟ මාසවල මාසපතා ස්ථාවර සීට්ටු මුදල එකතු වේ
         if as_of_ym and len(as_of_ym) == 7:
             months_seq = [m_item for m_item in _iter_months_inclusive(earliest_rate_ym, target_ym) if m_item > as_of_ym]
         else:
@@ -728,7 +729,6 @@ def compute_per_member_common_seettu_ledger(
 
         tot_obligation = round(op_due + auto_added_fee, 2)
         tot_paid_seettu = round(op_paid + tx_paid_tot, 2)
-        # හිඟ සීට්ටු මුදලෙන් ගෙවන සීට්ටු මුදල අඩු කරලා මුළු හිඟ සීට්ටු මුදල ගණනය කිරීම
         rem_due = round(max(0.00, tot_obligation - tot_paid_seettu), 2)
         due_signed = -rem_due if rem_due > 0 else 0.00
 
@@ -1205,7 +1205,7 @@ def _render_simple_seettu_section(
     st.subheader("🪙 සීට්ටු මුදල් (මාසික ස්ථාවර මුදල & සාමාජිකයින්ගේ හිඟ ශේෂය)")
     st.caption(
         "• සෑම සාමාජිකයෙකුටම මාසපතා එකතු වන **ස්ථාවර පොදු සීට්ටු මුදල** සහ **මාසය (`YYYY-MM`)** මෙතැනින් දාන්න (මාසය විතරක් වෙනස් කළාම ඇති).\n"
-        "• පහළින් සියලුම සාමාජිකයින්ගේ **හිඟ සීට්ටු මුදල** සහ **ගෙවා ඇති මුදල** Update කළ හැකි අතර, **මුළු හිඟ සීට්ටු මුදල** = (හිඟ සීට්ටු මුදල + auto එකතු වන මාසික සීට්ටු මුදල) − ගෙවන සීට්ටු මුදල ලෙස ස්වයංක්‍රීයව හැදේ."
+        "• ආරම්භක හිඟ ශේෂය දැම්මම ඊළඟ මාසවල මාසපතා සීට්ටු මුදල එකතු වන අතර, ගෙවන සීට්ටු මුදල අඩු කර **මුළු හිඟ සීට්ටු මුදල** හැදේ."
     )
 
     m1, m2, m3, m4 = st.columns(4)
@@ -1260,9 +1260,9 @@ def _render_simple_seettu_section(
 
     st.divider()
 
-    st.markdown("#### 2️⃣ සියලුම සාමාජිකයින්ගේ හිඟ සීට්ටු මුදල & ගෙවන සීට්ටු මුදල Update කිරීම")
+    st.markdown("#### 2️⃣ සියලුම සාමාජිකයින්ගේ ආරම්භක හිඟ සීට්ටු මුදල & ගෙවන සීට්ටු මුදල Update කිරීම")
     st.caption(
-        "• **හිඟ සීට්ටු මුදල** සහ **ගෙවා ඇති සීට්ටු මුදල** මෙහි ඇතුළත් කළ විට, ගෙවන මුදල අඩු කර **මුළු හිඟ සීට්ටු මුදල** ස්වයංක්‍රීයව ගණනය වේ."
+        "• **ආරම්භක හිඟ සීට්ටු මුදල** සහ **ගෙවා ඇති සීට්ටු මුදල** ඇතුළත් කළ විට, ආරම්භක හිඟයට මාසපතා සීට්ටු මුදල එකතු වී ගෙවන මුදල අඩු කර **මුළු හිඟ සීට්ටු මුදල** ස්වයංක්‍රීයව හැදේ."
     )
 
     open_due_existing = {}
@@ -1282,7 +1282,7 @@ def _render_simple_seettu_section(
         a_c1, a_c2 = st.columns([2, 4])
         with a_c1:
             as_of_ym_input = st.text_input(
-                "හිඟ ශේෂය අදාළ මාසය (YYYY-MM)",
+                "ආරම්භක හිඟ ශේෂය අදාළ මාසය (YYYY-MM)",
                 value=as_of_existing,
                 key="seettu_as_of_ym_input"
             )
@@ -1297,9 +1297,9 @@ def _render_simple_seettu_section(
         sh1, sh2, sh3, sh4, sh5 = st.columns([1.0, 2.8, 1.8, 1.8, 1.8])
         sh1.markdown("**අංකය**")
         sh2.markdown("**සාමාජිකයාගේ නම**")
-        sh3.markdown("**හිඟ සීට්ටු මුදල (රු.)**")
-        sh4.markdown("**ගෙවා ඇති සීට්ටු මුදල (රු.)**")
-        sh5.markdown("**මුළු හිඟ සීට්ටු මුදල (රු.)**")
+        sh3.markdown("**ආරම්භක හිඟ සීට්ටු මුදල**")
+        sh4.markdown("**ගෙවා ඇති සීට්ටු මුදල**")
+        sh5.markdown("**මුළු හිඟ සීට්ටු මුදල**")
 
         member_seettu_inputs = []
         live_tot_seettu_due = 0.00
@@ -1316,12 +1316,12 @@ def _render_simple_seettu_section(
 
             c1, c2, c3, c4, c5 = st.columns([1.0, 2.8, 1.8, 1.8, 1.8])
             with c1:
-                st.text(mid)
+                st.markdown(mid)
             with c2:
-                st.text(mname)
+                st.markdown(mname)
             with c3:
                 due_txt = st.text_input(
-                    f"හිඟය {mid}",
+                    f"ආරම්භක හිඟය {mid}",
                     value=f"{cur_due_init:.2f}",
                     key=f"s_due_in_{mid}",
                     label_visibility="collapsed"
@@ -1334,7 +1334,7 @@ def _render_simple_seettu_section(
                     label_visibility="collapsed"
                 )
             with c5:
-                st.text(f"{tot_due_now:.2f}")
+                st.markdown(f"**{tot_due_now:.2f}**")
 
             member_seettu_inputs.append((mid, mname, due_txt, paid_txt))
 
@@ -1842,11 +1842,11 @@ def show_expense_split_and_recovery_tab(
 
             c1, c2, c3, c4, c5, c6 = st.columns([0.9, 2.5, 1.3, 1.5, 1.3, 1.5])
             with c1:
-                st.text(mid)
+                st.markdown(mid)
             with c2:
-                st.text(f"{mname} (බැහැරයි)" if is_excl_m else mname)
+                st.markdown(f"{mname} (බැහැරයි)" if is_excl_m else mname)
             with c3:
-                st.text(f"{m_share:.2f}")
+                st.markdown(f"{m_share:.2f}")
             with c4:
                 op_p_txt = st.text_input(
                     f"පෙර ගෙවූ {mid}",
@@ -1855,7 +1855,7 @@ def show_expense_split_and_recovery_tab(
                     label_visibility="collapsed"
                 )
             with c5:
-                st.text(f"{prev_tx_p:.2f}")
+                st.markdown(f"{prev_tx_p:.2f}")
             with c6:
                 pay_txt = st.text_input(
                     f"අද ගෙවන {mid}",
