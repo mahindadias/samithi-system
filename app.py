@@ -2127,122 +2127,166 @@ def show_entered_data_edit_section(df: pd.DataFrame, members_df: pd.DataFrame):
                 st.error("තෝරාගත් සටහන සොයාගත නොහැකි විය. පිටුව Refresh කරන්න.")
 
 
-def _inject_enter_and_arrow_key_navigation(num_cols: int = 4):
+def _inject_global_decimal_and_arrow_nav():
+    """
+    Injects a single global keyboard & decimal-formatting controller across the entire app:
+    - Automatically appends '.00' (or pads decimals to 2 places) on blur / Enter / Arrow navigation
+      for plain numeric inputs (excluding dates like YYYY-MM or YYYY-MM-DD and Member IDs like M01).
+    - Supports Enter (next input), ArrowRight (next input), ArrowLeft (prev input),
+      ArrowDown (same-row/column aligned input below or next input), and
+      ArrowUp (same-row/column aligned input above or prev input) across ALL active inputs.
+    """
     components.html(
-        f"""
+        """
         <script>
-        (function() {{
-            const NUM_COLS = {num_cols};
-
-            function getParentDoc() {{
-                try {{
+        (function() {
+            function getParentDoc() {
+                try {
                     return window.parent && window.parent.document ? window.parent.document : document;
-                }} catch (e) {{
+                } catch (e) {
                     return document;
-                }}
-            }}
+                }
+            }
 
-            function appendDotZeroIfNeeded(el) {{
-                if (!el) return;
-                const raw = (el.value || "").replace(/,/g, "").replace(/රු\\./g, "").replace(/Rs\\./g, "").trim();
-                if (raw === "") return;
-                if (!/^[-+]?\\d+(\\.\\d+)?$/.test(raw)) return;
+            function appendDotZeroIfNeeded(el) {
+                if (!el || el.tagName !== "INPUT") return;
+                const orig = (el.value || "").trim();
+                if (orig === "") return;
+                // Skip dates (e.g. 2026-12 or 2026-12-14) or Member IDs (e.g. M01)
+                if (/^\\d{4}-\\d{2}(-\\d{2})?$/.test(orig)) return;
+                if (/^[A-Za-z]+\\d+$/.test(orig)) return;
 
-                let formatted = raw;
-                if (!raw.includes(".")) {{
-                    formatted = raw + ".00";
-                }} else {{
-                    const parts = raw.split(".");
+                const cleaned = orig.replace(/,/g, "").replace(/රු\\./g, "").replace(/Rs\\./g, "").trim();
+                if (!/^[-+]?\\d+(\\.\\d+)?$/.test(cleaned)) return;
+
+                let formatted = cleaned;
+                if (!cleaned.includes(".")) {
+                    formatted = cleaned + ".00";
+                } else {
+                    const parts = cleaned.split(".");
                     const dec = (parts[1] || "").padEnd(2, "0").slice(0, 2);
                     formatted = parts[0] + "." + dec;
-                }}
+                }
 
-                if (el.value !== formatted) {{
+                if (el.value !== formatted) {
                     const nativeSetter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value").set;
                     nativeSetter.call(el, formatted);
-                    el.dispatchEvent(new Event("input", {{ bubbles: true }}));
-                    el.dispatchEvent(new Event("change", {{ bubbles: true }}));
-                }}
-            }}
+                    el.dispatchEvent(new Event("input", { bubbles: true }));
+                    el.dispatchEvent(new Event("change", { bubbles: true }));
+                }
+            }
 
-            function attachNav() {{
-                const doc = getParentDoc();
-                const container = doc.getElementById("opening-grid-nav-marker");
-                if (!container) return;
-
-                let scope = container.parentElement;
-                for (let i = 0; i < 6 && scope; i++) {{
-                    const found = scope.querySelectorAll('input[type="text"]');
-                    if (found.length >= NUM_COLS) break;
-                    scope = scope.parentElement;
-                }}
-                if (!scope) scope = doc;
-
-                const inputs = Array.from(scope.querySelectorAll('input[type="text"]')).filter(
-                    el => !el.disabled && el.offsetParent !== null
+            function getVisibleInputs(doc) {
+                return Array.from(doc.querySelectorAll('input[type="text"], input[type="number"]')).filter(
+                    el => !el.disabled && !el.readOnly && el.offsetParent !== null
                 );
+            }
 
-                inputs.forEach((el) => {{
-                    if (el.dataset.navBound === "1") return;
-                    el.dataset.navBound = "1";
+            function findVerticalNeighbor(inputs, currentIdx, direction) {
+                const cur = inputs[currentIdx];
+                const curRect = cur.getBoundingClientRect();
+                const curCenterX = curRect.left + curRect.width / 2;
+                const curCenterY = curRect.top + curRect.height / 2;
 
-                    el.addEventListener("focusout", function() {{
-                        appendDotZeroIfNeeded(el);
-                    }});
+                let bestIdx = -1;
+                let bestScore = Infinity;
 
-                    el.addEventListener("keydown", function(e) {{
-                        const currentInputs = Array.from(scope.querySelectorAll('input[type="text"]')).filter(
-                            item => !item.disabled && item.offsetParent !== null
-                        );
-                        const i = currentInputs.indexOf(e.target);
-                        if (i === -1) return;
+                for (let j = 0; j < inputs.length; j++) {
+                    if (j === currentIdx) continue;
+                    const r = inputs[j].getBoundingClientRect();
+                    const cy = r.top + r.height / 2;
+                    const cx = r.left + r.width / 2;
+
+                    const dy = direction === "down" ? (cy - curCenterY) : (curCenterY - cy);
+                    if (dy <= 6) continue; // Must be strictly below or above
+
+                    const dx = Math.abs(cx - curCenterX);
+                    // Prefer inputs closely aligned horizontally (same column)
+                    const score = dy + dx * 2.2;
+                    if (score < bestScore) {
+                        bestScore = score;
+                        bestIdx = j;
+                    }
+                }
+
+                if (bestIdx !== -1) return bestIdx;
+                if (direction === "down" && currentIdx + 1 < inputs.length) return currentIdx + 1;
+                if (direction === "up" && currentIdx - 1 >= 0) return currentIdx - 1;
+                return -1;
+            }
+
+            function attachGlobalHandlers() {
+                const doc = getParentDoc();
+                if (!doc || !doc.body) return;
+
+                if (!doc.body.dataset.globalDecimalBound) {
+                    doc.body.dataset.globalDecimalBound = "1";
+
+                    doc.addEventListener("focusout", function(e) {
+                        const target = e.target;
+                        if (target && target.matches && target.matches('input[type="text"], input[type="number"]')) {
+                            appendDotZeroIfNeeded(target);
+                        }
+                    }, true);
+
+                    doc.addEventListener("keydown", function(e) {
+                        const target = e.target;
+                        if (!target || !target.matches || !target.matches('input[type="text"], input[type="number"]')) {
+                            return;
+                        }
+                        if (target.disabled || target.readOnly) return;
+
+                        const inputs = getVisibleInputs(doc);
+                        const idx = inputs.indexOf(target);
+                        if (idx === -1) return;
 
                         let targetIdx = -1;
-                        if (e.key === "Enter") {{
+                        if (e.key === "Enter") {
                             e.preventDefault();
                             e.stopPropagation();
-                            appendDotZeroIfNeeded(e.target);
-                            targetIdx = i + 1;
-                        }} else if (e.key === "ArrowDown") {{
+                            appendDotZeroIfNeeded(target);
+                            targetIdx = idx + 1 < inputs.length ? idx + 1 : -1;
+                        } else if (e.key === "ArrowDown") {
                             e.preventDefault();
-                            appendDotZeroIfNeeded(e.target);
-                            targetIdx = i + NUM_COLS;
-                        }} else if (e.key === "ArrowUp") {{
+                            appendDotZeroIfNeeded(target);
+                            targetIdx = findVerticalNeighbor(inputs, idx, "down");
+                        } else if (e.key === "ArrowUp") {
                             e.preventDefault();
-                            appendDotZeroIfNeeded(e.target);
-                            targetIdx = i - NUM_COLS;
-                        }} else if (e.key === "ArrowRight") {{
-                            const atEnd = e.target.selectionStart === e.target.value.length && e.target.selectionEnd === e.target.value.length;
-                            if (atEnd || e.ctrlKey || e.altKey) {{
+                            appendDotZeroIfNeeded(target);
+                            targetIdx = findVerticalNeighbor(inputs, idx, "up");
+                        } else if (e.key === "ArrowRight") {
+                            const valLen = (target.value || "").length;
+                            const atEnd = target.selectionStart === valLen && target.selectionEnd === valLen;
+                            if (atEnd || e.ctrlKey || e.altKey) {
                                 e.preventDefault();
-                                appendDotZeroIfNeeded(e.target);
-                                targetIdx = i + 1;
-                            }}
-                        }} else if (e.key === "ArrowLeft") {{
-                            const atStart = e.target.selectionStart === 0 && e.target.selectionEnd === 0;
-                            if (atStart || e.ctrlKey || e.altKey) {{
+                                appendDotZeroIfNeeded(target);
+                                targetIdx = idx + 1 < inputs.length ? idx + 1 : -1;
+                            }
+                        } else if (e.key === "ArrowLeft") {
+                            const atStart = target.selectionStart === 0 && target.selectionEnd === 0;
+                            if (atStart || e.ctrlKey || e.altKey) {
                                 e.preventDefault();
-                                appendDotZeroIfNeeded(e.target);
-                                targetIdx = i - 1;
-                            }}
-                        }}
+                                appendDotZeroIfNeeded(target);
+                                targetIdx = idx - 1 >= 0 ? idx - 1 : -1;
+                            }
+                        }
 
-                        if (targetIdx >= 0 && targetIdx < currentInputs.length) {{
-                            const nextEl = currentInputs[targetIdx];
+                        if (targetIdx >= 0 && targetIdx < inputs.length) {
+                            const nextEl = inputs[targetIdx];
                             nextEl.focus();
-                            try {{
+                            try {
                                 nextEl.select();
-                            }} catch (err) {{}}
-                            nextEl.scrollIntoView({{ block: "nearest", behavior: "smooth" }});
-                        }}
-                    }}, true);
-                }});
-            }}
+                            } catch (err) {}
+                            nextEl.scrollIntoView({ block: "nearest", behavior: "smooth" });
+                        }
+                    }, true);
+                }
+            }
 
-            attachNav();
-            const observer = new MutationObserver(() => attachNav());
-            observer.observe(getParentDoc().body, {{ childList: true, subtree: true }});
-        }})();
+            attachGlobalHandlers();
+            const observer = new MutationObserver(() => attachGlobalHandlers());
+            observer.observe(getParentDoc().body, { childList: true, subtree: true });
+        })();
         </script>
         """,
         height=0,
@@ -2263,8 +2307,6 @@ def show_opening_and_members_tab(members_df: pd.DataFrame, fee_rates_df: pd.Data
 
     st.subheader("⚙️ මහා සභා මාසික ගාස්තුව, ගිණුම් ශේෂ සහ සාමාජික ආරම්භක දත්ත")
     st.info("💡 දශම නැතුව දාන හැම වටිනාකමකම අගට **`.00`** (`28772` → `28772.00`) ඊළඟ box එකට යනකොටම වැටෙනවා! **Enter** සහ **Arrow Keys (↑ ↓ ← →)** වලින් boxes අතර යන්නත් පුළුවන් — කිසිවක් මැකෙන්නේ නැහැ. අන්තිමටම **`💾 සියලුම දත්ත එකවර Google Sheet එකට Save කරන්න`** ඔබන්න.")
-
-    st.markdown('<div id="opening-grid-nav-marker"></div>', unsafe_allow_html=True)
 
     st.markdown("#### 1. මහා සභාවෙන් තීරණය කරන මාසික සාමාජික ගාස්තුව සහ මාසයේ තිබිය යුතු මුදල")
     clean_rates = _clean_fee_rates_df(fee_rates_df)
@@ -2332,8 +2374,6 @@ def show_opening_and_members_tab(members_df: pd.DataFrame, fee_rates_df: pd.Data
             m_dt_v = st.text_input("දිනය", value=init_sdate, key=f"m_row_dt_{i}", label_visibility="collapsed")
 
         member_input_rows.append((m_id_v, m_nm_v, m_pd_v, m_dt_v))
-
-    _inject_enter_and_arrow_key_navigation(num_cols=4)
 
     if st.button("➕ තව අලුත් සාමාජික row එකක් එක් කරන්න", key="add_extra_member_row_btn"):
         st.session_state["extra_member_count"] += 1
@@ -2436,6 +2476,8 @@ def show_opening_and_members_tab(members_df: pd.DataFrame, fee_rates_df: pd.Data
                 else:
                     st.error(err_del_m)
 
+
+_inject_global_decimal_and_arrow_nav()
 
 members_df = load_members()
 fee_rates_df = load_fee_rates()
