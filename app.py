@@ -192,23 +192,24 @@ def _get_spreadsheet_id():
 
 
 def _open_gspread_sheet():
-    try:
-        spreadsheet_url = None
-        if hasattr(st, "secrets") and "connections" in st.secrets and "gsheets" in st.secrets["connections"]:
-            spreadsheet_url = st.secrets["connections"]["gsheets"].get("spreadsheet")
-        if not spreadsheet_url:
-            spreadsheet_url = _get_spreadsheet_id()
+    spreadsheet_url = None
+    if hasattr(st, "secrets") and "connections" in st.secrets and "gsheets" in st.secrets["connections"]:
+        spreadsheet_url = st.secrets["connections"]["gsheets"].get("spreadsheet")
+    if not spreadsheet_url:
+        spreadsheet_url = _get_spreadsheet_id()
 
-        client = getattr(conn, "client", None)
-        gc = getattr(client, "gc", None)
-        if spreadsheet_url and gc is not None:
-            s_str = str(spreadsheet_url).strip()
-            if s_str.startswith("http"):
-                return gc.open_by_url(s_str)
-            return gc.open_by_key(s_str)
-    except Exception:
-        return None
-    return None
+    if not spreadsheet_url:
+        raise RuntimeError("secrets.toml හෝ connection options වල 'spreadsheet' URL/ID සොයාගත නොහැක.")
+
+    client = getattr(conn, "client", None)
+    gc = getattr(client, "gc", None)
+    if gc is None:
+        raise RuntimeError("gspread client initialize වී නැත (Service Account secrets පරීක්ෂා කරන්න).")
+
+    s_str = str(spreadsheet_url).strip()
+    if s_str.startswith("http"):
+        return gc.open_by_url(s_str)
+    return gc.open_by_key(s_str)
 
 
 def _write_df_to_gspread_worksheet(sh, worksheet_name: str, df_data: pd.DataFrame):
@@ -230,19 +231,15 @@ def _write_df_to_gspread_worksheet(sh, worksheet_name: str, df_data: pd.DataFram
 
 def batch_update_worksheets(sheet_map: dict, max_retries: int = 3):
     last_err = None
+    failed_ws = ""
     for attempt in range(max_retries):
         try:
             sh = _open_gspread_sheet()
-            if sh is not None:
-                for ws_name, df_data in sheet_map.items():
-                    _write_df_to_gspread_worksheet(sh, ws_name, df_data)
-                    time.sleep(0.3)
-                return True, ""
-            else:
-                for ws_name, df_data in sheet_map.items():
-                    conn.update(worksheet=ws_name, data=df_data)
-                    time.sleep(0.5)
-                return True, ""
+            for ws_name, df_data in sheet_map.items():
+                failed_ws = ws_name
+                _write_df_to_gspread_worksheet(sh, ws_name, df_data)
+                time.sleep(0.3)
+            return True, ""
         except Exception as err:
             last_err = err
             err_str = str(err)
@@ -252,14 +249,15 @@ def batch_update_worksheets(sheet_map: dict, max_retries: int = 3):
                 time.sleep(1.5 * (attempt + 1))
 
     detail = str(last_err) if last_err else "Unknown Google Sheets API error"
-    if "429" in detail or "Quota exceeded" in detail:
+    if "429" in detail or "RATE_LIMIT_EXCEEDED" in detail or "Quota exceeded" in detail:
         hint = (
             "Google Sheets API මිනිත්තුවක Read සීමාව (60 requests/min) තාවකාලිකව පිරී ඇත.\n"
             "• කරුණාකර **තත්පර 30–60 ක් රැඳී සිට** නැවත Save button එක ඔබන්න."
         )
     else:
+        ws_note = f" ({failed_ws})" if failed_ws else ""
         hint = (
-            f"Google Sheets Save කිරීමේදී දෝෂයක් ඇති විය: {detail}\n"
+            f"Google Sheets Save කිරීමේදී දෝෂයක් ඇති විය{ws_note}: {detail}\n"
             "• Google Sheet එකේ Share → Service Account email එකට **Editor** permission තියෙනවද බලන්න."
         )
     return False, hint
@@ -646,14 +644,6 @@ def compute_per_member_common_seettu_ledger(
     seettu_rates_df: pd.DataFrame = None,
     seettu_open_df: pd.DataFrame = None
 ):
-    """
-    Calculates per-member and total Seettu dues where:
-    - Each member can have an individual starting/recorded arrears & paid balance (Opening_Seettu_Due / Opening_Seettu_Paid)
-      as of As_Of_Month (ideal when entering mid-year).
-    - A fixed common monthly Seettu fee per member auto-accumulates each month from Effective_Month
-      (after As_Of_Month if As_Of_Month is set, or from Effective_Month).
-    - Total Seettu due for each member = (Recorded/Prior Due + Auto Monthly Accumulated Fee) - Paid Amounts.
-    """
     clean_m = _clean_members_df(members_df)
     if clean_m.empty:
         clean_m = _default_members_df()
@@ -701,7 +691,6 @@ def compute_per_member_common_seettu_ledger(
         op_paid = round(open_paid_map.get(mid, 0.00), 2)
         as_of_ym = open_as_of_map.get(mid, "")
 
-        # Auto monthly accumulation starts from As_Of_Month (next month if As_Of_Month set) or earliest_rate_ym
         if as_of_ym and len(as_of_ym) == 7:
             months_seq = [m_item for m_item in _iter_months_inclusive(earliest_rate_ym, target_ym) if m_item > as_of_ym]
         else:
@@ -1185,14 +1174,6 @@ def _render_simple_seettu_section(
     seettu_rates_df: pd.DataFrame = None,
     seettu_open_df: pd.DataFrame = None
 ):
-    """
-    Simple Seettu workflow requested by user:
-    1. Fixed common monthly Seettu amount per single member + month (YYYY-MM) where only the month needs changing;
-       auto-accumulates monthly for all members.
-    2. All members' names shown together in one list so their existing/mid-year Seettu arrears (and paid amounts)
-       can be updated individually without each member coming one by one.
-    3. Total Seettu due = current month auto-added amount + prior/existing arrears (minus payments), shown in Balance Sheet.
-    """
     curr_ym = str(date.today())[:7]
     sr_df = _clean_seettu_rates_df(seettu_rates_df) if seettu_rates_df is not None else _default_seettu_rates_df()
     so_df = _clean_seettu_open_df(seettu_open_df) if seettu_open_df is not None else pd.DataFrame(columns=SEETTU_OPEN_COLS)
@@ -1211,7 +1192,6 @@ def _render_simple_seettu_section(
     m3.metric("මුළු ගෙවා ඇති සීට්ටු මුදල", f"රු. {s_info['paid_total']:,.2f}")
     m4.metric("මුළු හිඟ සීට්ටු මුදල (Balance Sheet)", f"රු. {s_info['due']:,.2f}")
 
-    # 1. Fixed common monthly Seettu amount per member + Month (only month needs changing)
     sr_last = sr_df.iloc[-1]
     st.markdown("#### 1️⃣ මාසික ස්ථාවර සීට්ටු මුදල (එක් සාමාජිකයෙකුට) සහ මාසය")
     with st.form("fixed_seettu_rate_form", clear_on_submit=False):
@@ -1258,7 +1238,6 @@ def _render_simple_seettu_section(
 
     st.divider()
 
-    # 2. All members listed together to update each member's Seettu arrears / paid balance
     st.markdown("#### 2️⃣ සියලුම සාමාජිකයින්ගේ හිඟ සීට්ටු මුදල වෙන වෙනම Update කිරීම (අවුරුද්ද මැදින් දත්ත ඇතුළත් කිරීම)")
     st.caption(
         "• සෑම සාමාජිකයෙකුගේම නම පහළින් පෙන්වයි. අවුරුද්ද මැදින් දත්ත ඇතුළත් කරන විට එක් එක් සාමාජිකයාගේ **පවතින හිඟ සීට්ටු මුදල** (සහ ගෙවා ඇති මුදල) මෙතැනින් Update කරන්න.\n"
