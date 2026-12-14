@@ -1,6 +1,7 @@
 import streamlit as st
 import streamlit.components.v1 as components
 from streamlit_gsheets import GSheetsConnection
+import gspread
 import pandas as pd
 from datetime import date, datetime
 import io
@@ -183,29 +184,48 @@ ALL_CATEGORIES = [
 SPLIT_RECOVERY_TAG = "[SPLIT_FOR:"
 
 
-def _get_spreadsheet_id():
+def _get_gsheets_config() -> dict:
+    cfg = {}
     try:
-        opts = conn._instance.options
-        return opts.get("spreadsheet")
+        if hasattr(st, "secrets") and "connections" in st.secrets and "gsheets" in st.secrets["connections"]:
+            cfg = dict(st.secrets["connections"]["gsheets"])
     except Exception:
-        return None
+        cfg = {}
+
+    if not cfg:
+        try:
+            opts = getattr(getattr(conn, "_instance", None), "options", {}) or {}
+            cfg = dict(opts)
+        except Exception:
+            cfg = {}
+    return cfg
 
 
 def _open_gspread_sheet():
-    spreadsheet_url = None
-    if hasattr(st, "secrets") and "connections" in st.secrets and "gsheets" in st.secrets["connections"]:
-        spreadsheet_url = st.secrets["connections"]["gsheets"].get("spreadsheet")
+    cfg = _get_gsheets_config()
+    spreadsheet_url = cfg.get("spreadsheet")
     if not spreadsheet_url:
-        spreadsheet_url = _get_spreadsheet_id()
+        raise RuntimeError("Streamlit Secrets හි [connections.gsheets] යටතේ 'spreadsheet' URL/ID සොයාගත නොහැක.")
 
-    if not spreadsheet_url:
-        raise RuntimeError("secrets.toml හෝ connection options වල 'spreadsheet' URL/ID සොයාගත නොහැක.")
+    creds_keys = [
+        "type", "project_id", "private_key_id", "private_key",
+        "client_email", "client_id", "auth_uri", "token_uri",
+        "auth_provider_x509_cert_url", "client_x509_cert_url", "universe_domain"
+    ]
+    creds_dict = {}
+    for k in creds_keys:
+        if k in cfg and cfg[k] is not None:
+            val = cfg[k]
+            if k == "private_key" and isinstance(val, str):
+                val = val.replace("\\n", "\n")
+            creds_dict[k] = val
 
-    client = getattr(conn, "client", None)
-    gc = getattr(client, "gc", None)
-    if gc is None:
-        raise RuntimeError("gspread client initialize වී නැත (Service Account secrets පරීක්ෂා කරන්න).")
+    if not creds_dict.get("client_email") or not creds_dict.get("private_key"):
+        raise RuntimeError(
+            "Streamlit Secrets හි Service Account තොරතුරු (client_email / private_key) අඩුයි."
+        )
 
+    gc = gspread.service_account_from_dict(creds_dict)
     s_str = str(spreadsheet_url).strip()
     if s_str.startswith("http"):
         return gc.open_by_url(s_str)
