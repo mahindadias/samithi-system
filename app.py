@@ -183,13 +183,23 @@ def _get_spreadsheet_id():
 
 
 def _open_gspread_sheet():
-    """Opens the gspread Spreadsheet object once to avoid repeated metadata read calls."""
-    spreadsheet_id = _get_spreadsheet_id()
-    client = getattr(conn, "client", None)
-    if spreadsheet_id and client and hasattr(client, "gc"):
-        if str(spreadsheet_id).startswith("http"):
-            return client.gc.open_by_url(spreadsheet_id)
-        return client.gc.open_by_key(spreadsheet_id)
+    """Opens the gspread Spreadsheet object using st.secrets or conn internals."""
+    try:
+        spreadsheet_url = None
+        if hasattr(st, "secrets") and "connections" in st.secrets and "gsheets" in st.secrets["connections"]:
+            spreadsheet_url = st.secrets["connections"]["gsheets"].get("spreadsheet")
+        if not spreadsheet_url:
+            spreadsheet_url = _get_spreadsheet_id()
+
+        client = getattr(conn, "client", None)
+        gc = getattr(client, "gc", None)
+        if spreadsheet_url and gc is not None:
+            s_str = str(spreadsheet_url).strip()
+            if s_str.startswith("http"):
+                return gc.open_by_url(s_str)
+            return gc.open_by_key(s_str)
+    except Exception:
+        return None
     return None
 
 
