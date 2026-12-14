@@ -1202,17 +1202,13 @@ def _render_simple_seettu_section(
 
     seettu_map, s_info = compute_per_member_common_seettu_ledger(clean_m, df, curr_ym, sr_df, so_df)
 
-    st.subheader("🪙 සීට්ටු මුදල් (මාසික ස්ථාවර මුදල & සාමාජිකයින්ගේ හිඟ ශේෂය)")
+    st.subheader("🪙 සීට්ටු මුදල් (මාසික ස්ථාවර මුදල & සාමාජිකයින්ගේ මුළු හිඟ සීට්ටු මුදල)")
     st.caption(
         "• සෑම සාමාජිකයෙකුටම මාසපතා එකතු වන **ස්ථාවර පොදු සීට්ටු මුදල** සහ **මාසය (`YYYY-MM`)** මෙතැනින් දාන්න (මාසය විතරක් වෙනස් කළාම ඇති).\n"
-        "• ආරම්භක හිඟ ශේෂය දැම්මම ඊළඟ මාසවල මාසපතා සීට්ටු මුදල එකතු වන අතර, ගෙවන සීට්ටු මුදල අඩු කර **මුළු හිඟ සීට්ටු මුදල** හැදේ."
+        "• ආරම්භක හිඟ සීට්ටු මුදල දැම්මම ඊළඟ මාසවල මාසපතා සීට්ටු මුදල එකතු වී **මුළු ස්ථාවර සීට්ටු මුදල** සහ **මුළු හිඟ සීට්ටු මුදල** සෑම සාමාජිකයෙකුගේම ඉස්සරහින් පෙන්වයි."
     )
 
-    m1, m2, m3, m4 = st.columns(4)
-    m1.metric("එක් සාමාජිකයෙකුගේ මාසික ස්ථාවර සීට්ටු මුදල", f"රු. {s_info['monthly_fee_per_member']:,.2f}")
-    m2.metric("මාසයකට සියලු සාමාජිකයින්ගේ සීට්ටු එකතුව", f"රු. {s_info['monthly_pool_total']:,.2f}")
-    m3.metric("මුළු ගෙවා ඇති සීට්ටු මුදල", f"රු. {s_info['paid_total']:,.2f}")
-    m4.metric("මුළු හිඟ සීට්ටු මුදල", f"රු. {s_info['due']:,.2f}")
+    st.metric("මුළු හිඟ සීට්ටු මුදල", f"රු. {s_info['due']:,.2f}")
 
     sr_last = sr_df.iloc[-1]
     st.markdown("#### 1️⃣ මාසික ස්ථාවර සීට්ටු මුදල (එක් සාමාජිකයෙකුට) සහ මාසය")
@@ -1261,9 +1257,6 @@ def _render_simple_seettu_section(
     st.divider()
 
     st.markdown("#### 2️⃣ සියලුම සාමාජිකයින්ගේ ආරම්භක හිඟ සීට්ටු මුදල & ගෙවන සීට්ටු මුදල Update කිරීම")
-    st.caption(
-        "• **ආරම්භක හිඟ සීට්ටු මුදල** සහ **ගෙවා ඇති සීට්ටු මුදල** ඇතුළත් කළ විට, ආරම්භක හිඟයට මාසපතා සීට්ටු මුදල එකතු වී ගෙවන මුදල අඩු කර **මුළු හිඟ සීට්ටු මුදල** ස්වයංක්‍රීයව හැදේ."
-    )
 
     open_due_existing = {}
     open_paid_existing = {}
@@ -1294,15 +1287,18 @@ def _render_simple_seettu_section(
                 use_container_width=True
             )
 
-        sh1, sh2, sh3, sh4, sh5 = st.columns([1.0, 2.8, 1.8, 1.8, 1.8])
+        sh1, sh2, sh3, sh4, sh5, sh6 = st.columns([0.9, 2.4, 1.5, 1.5, 1.5, 1.6])
         sh1.markdown("**අංකය**")
         sh2.markdown("**සාමාජිකයාගේ නම**")
-        sh3.markdown("**ආරම්භක හිඟ සීට්ටු මුදල**")
-        sh4.markdown("**ගෙවා ඇති සීට්ටු මුදල**")
-        sh5.markdown("**මුළු හිඟ සීට්ටු මුදල**")
+        sh3.markdown("**මුළු ස්ථාවර සීට්ටු මුදල**")
+        sh4.markdown("**ආරම්භක හිඟ සීට්ටු මුදල**")
+        sh5.markdown("**ගෙවා ඇති සීට්ටු මුදල**")
+        sh6.markdown("**මුළු හිඟ සීට්ටු මුදල**")
 
         member_seettu_inputs = []
+        live_tot_fixed_seettu = 0.00
         live_tot_seettu_due = 0.00
+
         for _, mrow in clean_m.iterrows():
             mid = str(mrow["Member_ID"]).strip()
             mname = str(mrow["Name"]).strip()
@@ -1310,35 +1306,45 @@ def _render_simple_seettu_section(
             cur_paid_init = open_paid_existing.get(mid, 0.00)
             m_seettu_info = seettu_map.get(mid, {})
             auto_fee_m = round(float(m_seettu_info.get("auto_added", 0.00)), 2)
-            tx_paid_m = round(float(m_seettu_info.get("paid_month", 0.00)), 2)
-            tot_due_now = round(max(0.00, (cur_due_init + auto_fee_m) - (cur_paid_init + tx_paid_m)), 2)
+            tx_paid_m = round(float(m_seettu_info.get("paid_tot", m_seettu_info.get("paid_month", 0.00))), 2)
+
+            tot_fixed_m = round(cur_due_init + auto_fee_m, 2)
+            tot_paid_m = round(cur_paid_init + tx_paid_m, 2)
+            tot_due_now = round(max(0.00, tot_fixed_m - tot_paid_m), 2)
+
+            live_tot_fixed_seettu = round(live_tot_fixed_seettu + tot_fixed_m, 2)
             live_tot_seettu_due = round(live_tot_seettu_due + tot_due_now, 2)
 
-            c1, c2, c3, c4, c5 = st.columns([1.0, 2.8, 1.8, 1.8, 1.8])
+            c1, c2, c3, c4, c5, c6 = st.columns([0.9, 2.4, 1.5, 1.5, 1.5, 1.6])
             with c1:
                 st.markdown(mid)
             with c2:
                 st.markdown(mname)
             with c3:
+                st.markdown(f"**{tot_fixed_m:.2f}**")
+            with c4:
                 due_txt = st.text_input(
                     f"ආරම්භක හිඟය {mid}",
                     value=f"{cur_due_init:.2f}",
                     key=f"s_due_in_{mid}",
                     label_visibility="collapsed"
                 )
-            with c4:
+            with c5:
                 paid_txt = st.text_input(
                     f"ගෙවූ {mid}",
                     value=f"{cur_paid_init:.2f}",
                     key=f"s_paid_in_{mid}",
                     label_visibility="collapsed"
                 )
-            with c5:
+            with c6:
                 st.markdown(f"**{tot_due_now:.2f}**")
 
             member_seettu_inputs.append((mid, mname, due_txt, paid_txt))
 
-        st.markdown(f"**සියලු සාමාජිකයින්ගේ මුළු හිඟ සීට්ටු මුදල: රු. {live_tot_seettu_due:,.2f}**")
+        st.markdown(
+            f"**සියලු සාමාජිකයින්ගේ මුළු ස්ථාවර සීට්ටු මුදල: රු. {live_tot_fixed_seettu:,.2f}** | "
+            f"**මුළු හිඟ සීට්ටු මුදල: රු. {live_tot_seettu_due:,.2f}**"
+        )
 
     if save_all_seettu_btn:
         clean_aof = str(as_of_ym_input).strip()[:7]
