@@ -638,6 +638,22 @@ def _get_split_recoveries_for_id(df: pd.DataFrame, split_id: str, source_tx_id: 
     return df[(df["Type"] == "ආදායම") & mask].copy()
 
 
+def _split_recovery_mask_series(df: pd.DataFrame, split_ids_list) -> pd.Series:
+    """Returns boolean mask matching any split recovery entry for given split_ids."""
+    if df is None or df.empty:
+        return pd.Series([], dtype=bool)
+    desc_series = df["Description"].astype(str)
+    mask = pd.Series(False, index=df.index)
+    for sid in split_ids_list:
+        sid_s = str(sid).strip()
+        if sid_s:
+            mask = mask | desc_series.str.contains(f"{SPLIT_RECOVERY_TAG}{sid_s}]", regex=False, na=False)
+            if sid_s.startswith("SP_") or sid_s.startswith("TX_"):
+                raw_num = sid_s.split("_", 1)[1]
+                mask = mask | desc_series.str.contains(f"{SPLIT_RECOVERY_TAG}{raw_num}]", regex=False, na=False)
+    return mask
+
+
 def compute_member_split_arrears_map(
     members_df: pd.DataFrame,
     df: pd.DataFrame,
@@ -810,6 +826,77 @@ def build_balance_sheet_df(
     return bs_df, cash_open, bank_open, total_assets
 
 
+def _delete_single_split_item(target_srow: pd.Series):
+    """Deletes one split expense item and its associated opening-paid and recovery entries."""
+    sid = str(target_srow["Split_ID"]).strip()
+    src_tx_id = str(target_srow.get("Source_Tx_ID", "")).strip()
+
+    cur_sp = load_split_arrears()
+    if not cur_sp.empty:
+        upd_sp = cur_sp[cur_sp["Split_ID"].astype(str).str.strip() != sid].copy()[SPLIT_ARREARS_COLS]
+    else:
+        upd_sp = pd.DataFrame(columns=SPLIT_ARREARS_COLS)
+
+    cur_op = load_split_opening_paid()
+    if not cur_op.empty:
+        upd_op = cur_op[cur_op["Split_ID"].astype(str).str.strip() != sid].copy()[SPLIT_OPEN_PAID_COLS]
+    else:
+        upd_op = pd.DataFrame(columns=SPLIT_OPEN_PAID_COLS)
+
+    cur_tx = load_transactions()[TX_COLS].copy()
+    if not cur_tx.empty:
+        drop_mask = _split_recovery_mask_series(cur_tx, [sid])
+        if src_tx_id:
+            tx_num_series = pd.to_numeric(cur_tx["ID"], errors="coerce")
+            try:
+                src_num = int(float(src_tx_id))
+                drop_mask = drop_mask | (tx_num_series == src_num)
+            except Exception:
+                pass
+        upd_tx = cur_tx[~drop_mask].copy()[TX_COLS]
+    else:
+        upd_tx = pd.DataFrame(columns=TX_COLS)
+
+    return batch_update_worksheets({
+        "Split_Arrears": upd_sp,
+        "Split_Opening_Paid": upd_op,
+        "Transactions": upd_tx
+    })
+
+
+def _delete_all_split_items(unified_splits_df: pd.DataFrame):
+    """Deletes ALL split expenses and their associated opening-paid and recovery entries."""
+    all_sids = list(unified_splits_df["Split_ID"].astype(str).str.strip()) if not unified_splits_df.empty else []
+    src_tx_ids = set()
+    if not unified_splits_df.empty and "Source_Tx_ID" in unified_splits_df.columns:
+        for val in unified_splits_df["Source_Tx_ID"]:
+            s_val = str(val).strip()
+            if s_val:
+                try:
+                    src_tx_ids.add(int(float(s_val)))
+                except Exception:
+                    pass
+
+    empty_sp = pd.DataFrame(columns=SPLIT_ARREARS_COLS)
+    empty_op = pd.DataFrame(columns=SPLIT_OPEN_PAID_COLS)
+
+    cur_tx = load_transactions()[TX_COLS].copy()
+    if not cur_tx.empty:
+        drop_mask = _split_recovery_mask_series(cur_tx, all_sids)
+        if src_tx_ids:
+            tx_num_series = pd.to_numeric(cur_tx["ID"], errors="coerce")
+            drop_mask = drop_mask | tx_num_series.isin(src_tx_ids)
+        upd_tx = cur_tx[~drop_mask].copy()[TX_COLS]
+    else:
+        upd_tx = pd.DataFrame(columns=TX_COLS)
+
+    return batch_update_worksheets({
+        "Split_Arrears": empty_sp,
+        "Split_Opening_Paid": empty_op,
+        "Transactions": upd_tx
+    })
+
+
 def show_expense_split_and_recovery_tab(
     members_df: pd.DataFrame,
     df: pd.DataFrame,
@@ -817,11 +904,11 @@ def show_expense_split_and_recovery_tab(
     split_open_paid_df: pd.DataFrame
 ):
     """
-    1. Allows adding a new society-paid expense OR a mid-year existing unpaid/arrears expense,
+    1. Adds a new society-paid expense OR a mid-year existing unpaid/arrears expense,
        splitting the total equally among all members.
-    2. Auto-opens the member capital/recovery account form where each member's prior/opening paid
-       and current month payment can be entered, automatically adding dynamic columns & arrears
-       to the Summary Sheet, Member Ledger, and Balance Sheet.
+    2. Automatically opens the member account form for the newly added / active expense
+       without needing an extra 'open' dropdown (shows quick selector only when multiple exist).
+    3. Includes both single-expense Delete and All-expenses Delete.
     """
     clean_m = _clean_members_df(members_df)
     if clean_m.empty:
@@ -831,8 +918,7 @@ def show_expense_split_and_recovery_tab(
     st.subheader("🧾 වියදම් සමානව බෙදීම & සාමාජික මුදල් ගිණුම් පෝරමය")
     st.info(
         f"• සමිතියෙන් ගෙවූ වියදමක් හෝ **අවුරුද්ද මැදදී දැනටමත් තියෙන හිඟ වියදමක්** ඇතුළත් කළ විට, මුළු වියදම **සාමාජිකයින් ({member_count} දෙනා)** අතර සමානව බෙදේ.\n"
-        "• එක් එක් වියදමට අදාළව **Summary Sheet එකේ ස්වයංක්‍රීයව අලුත් තීරු (හිඟ මුදල + ගෙවන මුදල)** සෑදෙන අතර, **Balance Sheet** සහ **සාමාජික ශේෂ ගිණුම** ද ස්වයංක්‍රීයව යාවත්කාලීන වේ.\n"
-        "• පහළ සාමාජික ගිණුම් පෝරමයෙන් ගෙවන මුදල enter කර Save කළාම, නොගෙවූ කොටස හිඟයක් ලෙස පෙන්වයි."
+        "• ඇතුළත් කළ වියදමේ සාමාජික ගිණුම **කෙළින්ම පහළින් open වේ**; Summary Sheet, Balance Sheet සහ අනෙකුත් ගිණුම්ද ස්වයංක්‍රීයව යාවත්කාලීන වේ."
     )
 
     col_add_new, col_add_open = st.columns(2)
@@ -898,7 +984,7 @@ def show_expense_split_and_recovery_tab(
                     })
                     if ok_q:
                         st.cache_data.clear()
-                        st.session_state["selected_split_id"] = split_id_str
+                        st.session_state["active_split_id"] = split_id_str
                         st.success(f"✅ '{title_clean}' Save විය! පහළින් සාමාජික මුදල් ගිණුම open වී ඇත.")
                         st.rerun()
                     else:
@@ -947,7 +1033,7 @@ def show_expense_split_and_recovery_tab(
                     ok_op, err_op = safe_update_worksheet("Split_Arrears", upd_sp)
                     if ok_op:
                         st.cache_data.clear()
-                        st.session_state["selected_split_id"] = op_sid
+                        st.session_state["active_split_id"] = op_sid
                         st.success(f"✅ පෙර හිඟ වියදම '{op_title_clean}' ඇතුළත් විය! කලින් ගෙවූ අය ඉන්නවා නම් පහළ පෝරමයෙන් සටහන් කරන්න.")
                         st.rerun()
                     else:
@@ -958,34 +1044,36 @@ def show_expense_split_and_recovery_tab(
         st.warning("සමානව බෙදීමට තවම වියදම් සටහන් නොමැත. ඉහත පෝරම දෙකෙන් එකකින් වියදමක් ඇතුළත් කරන්න.")
         return
 
-    split_options = []
+    split_labels = []
     label_to_sid = {}
     for _, srow in unified_splits.iterrows():
         sid = str(srow["Split_ID"])
-        badge = " [අවුරුද්ද මැද හිඟ]" if srow["Is_Opening"] else ""
-        lbl = (
-            f"{srow['Title']}{badge} | දිනය: {srow['Date']} | "
-            f"මුළු වියදම: රු. {fmt_dec(srow['Total_Amount'])}"
-        )
-        split_options.append(lbl)
+        badge = " [හිඟ]" if srow["Is_Opening"] else ""
+        lbl = f"{srow['Title']}{badge} (රු. {fmt_dec(srow['Total_Amount'])})"
+        split_labels.append(lbl)
         label_to_sid[lbl] = sid
 
-    default_idx = 0
-    pref_sid = str(st.session_state.get("selected_split_id", "")).strip()
-    if pref_sid:
-        for idx_o, lbl_o in enumerate(split_options):
-            if label_to_sid[lbl_o] == pref_sid:
-                default_idx = idx_o
-                break
+    pref_sid = str(st.session_state.get("active_split_id", "")).strip()
+    if pref_sid and pref_sid in set(unified_splits["Split_ID"].astype(str)):
+        chosen_sid = pref_sid
+    else:
+        chosen_sid = str(unified_splits.iloc[-1]["Split_ID"]).strip()
 
-    chosen_lbl = st.selectbox(
-        "📌 සාමාජික මුදල් ගිණුම Open කිරීමට අදාළ වියදම තෝරන්න",
-        split_options,
-        index=default_idx,
-        key="unified_split_selector"
-    )
-    chosen_sid = label_to_sid[chosen_lbl]
-    st.session_state["selected_split_id"] = chosen_sid
+    if len(split_labels) > 1:
+        default_lbl_idx = 0
+        for idx_l, lbl_l in enumerate(split_labels):
+            if label_to_sid[lbl_l] == chosen_sid:
+                default_lbl_idx = idx_l
+                break
+        picked_lbl = st.radio(
+            "පවතින වියදම් අතරින් බලන වියදම:",
+            split_labels,
+            index=default_lbl_idx,
+            horizontal=True,
+            key="active_split_radio_bar"
+        )
+        chosen_sid = label_to_sid[picked_lbl]
+        st.session_state["active_split_id"] = chosen_sid
 
     s_info = unified_splits[unified_splits["Split_ID"] == chosen_sid].iloc[0]
     total_exp_amt = round(float(s_info["Total_Amount"]), 2)
@@ -1141,6 +1229,55 @@ def show_expense_split_and_recovery_tab(
                 st.rerun()
             else:
                 st.error(err_r)
+
+    st.divider()
+    st.markdown("#### 🗑️ වියදම් Delete කිරීම (එක වියදමක් හෝ සියලුම වියදම් All Delete)")
+
+    del_col_one, del_col_all = st.columns(2)
+
+    with del_col_one:
+        st.markdown("**1. තෝරාගත් එක් වියදමක් Delete කරන්න**")
+        one_del_map = {}
+        one_del_opts = []
+        for _, srow in unified_splits.iterrows():
+            sid = str(srow["Split_ID"])
+            lbl_d = f"{srow['Title']} ({srow['Date']} — රු. {fmt_dec(srow['Total_Amount'])})"
+            one_del_opts.append(lbl_d)
+            one_del_map[lbl_d] = srow
+
+        sel_one_del = st.selectbox("Delete කරන වියදම", one_del_opts, key="delete_single_split_sel")
+        chk_one_del = st.checkbox("තෝරාගත් මෙම වියදම Delete කරන බව තහවුරු කරන්න", key="chk_delete_single_split")
+        if st.button("🗑️ තෝරාගත් වියදම Delete කරන්න", key="btn_delete_single_split"):
+            if not chk_one_del:
+                st.error("කරුණාකර තහවුරු කිරීමේ checkbox එක tick කරන්න.")
+            else:
+                with st.spinner("වියදම Delete වෙමින් පවතී..."):
+                    ok_d1, err_d1 = _delete_single_split_item(one_del_map[sel_one_del])
+                if ok_d1:
+                    st.cache_data.clear()
+                    st.session_state.pop("active_split_id", None)
+                    st.success("✅ තෝරාගත් වියදම සාර්ථකව Delete කරන ලදී!")
+                    st.rerun()
+                else:
+                    st.error(err_d1)
+
+    with del_col_all:
+        st.markdown("**2. සියලුම වියදම් එකවර Delete කරන්න (All Delete)**")
+        st.caption(f"• දැනට ඇති සියලුම බෙදූ/හිඟ වියදම් ({len(unified_splits)} ක්) සහ ඒවාට අදාළ සාමාජික ගෙවීම් මැකේ.")
+        chk_all_del = st.checkbox("සියලුම වියදම් (All) Delete කරන බව තහවුරු කරන්න", key="chk_delete_all_splits")
+        if st.button("🔥 සියලුම වියදම් Delete කරන්න (All Delete)", type="secondary", key="btn_delete_all_splits"):
+            if not chk_all_del:
+                st.error("All Delete කිරීමට පෙර තහවුරු කිරීමේ checkbox එක tick කරන්න.")
+            else:
+                with st.spinner("සියලුම වියදම් Delete වෙමින් පවතී..."):
+                    ok_da, err_da = _delete_all_split_items(unified_splits)
+                if ok_da:
+                    st.cache_data.clear()
+                    st.session_state.pop("active_split_id", None)
+                    st.success("✅ සියලුම වියදම් (All) සාර්ථකව Delete කරන ලදී!")
+                    st.rerun()
+                else:
+                    st.error(err_da)
 
 
 def show_collection_summary_a4_sheet(
