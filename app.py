@@ -727,23 +727,25 @@ def compute_per_member_common_seettu_ledger(
         tx_paid_month = round(float(m_inc[m_inc["Month_Key"] == target_ym]["Amount"].sum()), 2) if not m_inc.empty else 0.00
 
         tot_obligation = round(op_due + auto_added_fee, 2)
-        tot_paid = round(op_paid + tx_paid_tot, 2)
-        rem_due = round(max(0.00, tot_obligation - tot_paid), 2)
+        tot_paid_seettu = round(op_paid + tx_paid_tot, 2)
+        # හිඟ සීට්ටු මුදලෙන් ගෙවන සීට්ටු මුදල අඩු කරලා මුළු හිඟ සීට්ටු මුදල ගණනය කිරීම
+        rem_due = round(max(0.00, tot_obligation - tot_paid_seettu), 2)
         due_signed = -rem_due if rem_due > 0 else 0.00
 
         result_by_member[mid] = {
             "opening_due": op_due,
+            "opening_paid": op_paid,
             "auto_added": auto_added_fee,
             "monthly_fee": month_fee_now,
             "cum_fee": tot_obligation,
-            "paid_tot": tot_paid,
+            "paid_tot": tot_paid_seettu,
             "paid_month": tx_paid_month,
             "due": rem_due,
             "due_signed": due_signed
         }
         total_due_all = round(total_due_all + rem_due, 2)
         total_paid_month_all = round(total_paid_month_all + tx_paid_month, 2)
-        total_paid_all = round(total_paid_all + tot_paid, 2)
+        total_paid_all = round(total_paid_all + tot_paid_seettu, 2)
         total_expected_all = round(total_expected_all + tot_obligation, 2)
 
     summary_totals = {
@@ -1203,14 +1205,14 @@ def _render_simple_seettu_section(
     st.subheader("🪙 සීට්ටු මුදල් (මාසික ස්ථාවර මුදල & සාමාජිකයින්ගේ හිඟ ශේෂය)")
     st.caption(
         "• සෑම සාමාජිකයෙකුටම මාසපතා එකතු වන **ස්ථාවර පොදු සීට්ටු මුදල** සහ **මාසය (`YYYY-MM`)** මෙතැනින් දාන්න (මාසය විතරක් වෙනස් කළාම ඇති).\n"
-        "• අවුරුද්ද මැදින් System එකට දත්ත දාන නිසා, පහළින් **සියලුම සාමාජිකයින්ගේ නම් ටික එකවර** පෙන්වන අතර එක් එක් සාමාජිකයාගේ හිඟ සීට්ටු මුදල වෙන වෙනම Update කරන්න පුළුවන්."
+        "• පහළින් සියලුම සාමාජිකයින්ගේ **හිඟ සීට්ටු මුදල** සහ **ගෙවා ඇති මුදල** Update කළ හැකි අතර, **මුළු හිඟ සීට්ටු මුදල** = (හිඟ සීට්ටු මුදල + auto එකතු වන මාසික සීට්ටු මුදල) − ගෙවන සීට්ටු මුදල ලෙස ස්වයංක්‍රීයව හැදේ."
     )
 
     m1, m2, m3, m4 = st.columns(4)
     m1.metric("එක් සාමාජිකයෙකුගේ මාසික ස්ථාවර සීට්ටු මුදල", f"රු. {s_info['monthly_fee_per_member']:,.2f}")
     m2.metric("මාසයකට සියලු සාමාජිකයින්ගේ සීට්ටු එකතුව", f"රු. {s_info['monthly_pool_total']:,.2f}")
     m3.metric("මුළු ගෙවා ඇති සීට්ටු මුදල", f"රු. {s_info['paid_total']:,.2f}")
-    m4.metric("මුළු හිඟ සීට්ටු මුදල (Balance Sheet)", f"රු. {s_info['due']:,.2f}")
+    m4.metric("මුළු හිඟ සීට්ටු මුදල", f"රු. {s_info['due']:,.2f}")
 
     sr_last = sr_df.iloc[-1]
     st.markdown("#### 1️⃣ මාසික ස්ථාවර සීට්ටු මුදල (එක් සාමාජිකයෙකුට) සහ මාසය")
@@ -1258,10 +1260,9 @@ def _render_simple_seettu_section(
 
     st.divider()
 
-    st.markdown("#### 2️⃣ සියලුම සාමාජිකයින්ගේ හිඟ සීට්ටු මුදල වෙන වෙනම Update කිරීම (අවුරුද්ද මැදින් දත්ත ඇතුළත් කිරීම)")
+    st.markdown("#### 2️⃣ සියලුම සාමාජිකයින්ගේ හිඟ සීට්ටු මුදල & ගෙවන සීට්ටු මුදල Update කිරීම")
     st.caption(
-        "• සෑම සාමාජිකයෙකුගේම නම පහළින් පෙන්වයි. අවුරුද්ද මැදින් දත්ත ඇතුළත් කරන විට එක් එක් සාමාජිකයාගේ **පවතින හිඟ සීට්ටු මුදල** (සහ ගෙවා ඇති මුදල) මෙතැනින් Update කරන්න.\n"
-        "• **මුළු හිඟ සීට්ටු මුදල** = පවතින/පෙර හිඟය + Auto එකතු වන මාසික සීට්ටු මුදල − ගෙවූ මුදල්."
+        "• **හිඟ සීට්ටු මුදල** සහ **ගෙවා ඇති සීට්ටු මුදල** මෙහි ඇතුළත් කළ විට, ගෙවන මුදල අඩු කර **මුළු හිඟ සීට්ටු මුදල** ස්වයංක්‍රීයව ගණනය වේ."
     )
 
     open_due_existing = {}
@@ -1288,7 +1289,7 @@ def _render_simple_seettu_section(
         with a_c2:
             st.markdown("<br>", unsafe_allow_html=True)
             save_all_seettu_btn = st.form_submit_button(
-                "💾 සියලුම සාමාජිකයින්ගේ හිඟ සීට්ටු මුදල් Save කරන්න",
+                "💾 සියලුම සාමාජිකයින්ගේ සීට්ටු දත්ත Save කරන්න",
                 type="primary",
                 use_container_width=True
             )
@@ -1297,16 +1298,21 @@ def _render_simple_seettu_section(
         sh1.markdown("**අංකය**")
         sh2.markdown("**සාමාජිකයාගේ නම**")
         sh3.markdown("**හිඟ සීට්ටු මුදල (රු.)**")
-        sh4.markdown("**ගෙවා ඇති මුදල (රු.)**")
-        sh5.markdown("**මුළු හිඟය (රු.)**")
+        sh4.markdown("**ගෙවා ඇති සීට්ටු මුදල (රු.)**")
+        sh5.markdown("**මුළු හිඟ සීට්ටු මුදල (රු.)**")
 
         member_seettu_inputs = []
+        live_tot_seettu_due = 0.00
         for _, mrow in clean_m.iterrows():
             mid = str(mrow["Member_ID"]).strip()
             mname = str(mrow["Name"]).strip()
             cur_due_init = open_due_existing.get(mid, 0.00)
             cur_paid_init = open_paid_existing.get(mid, 0.00)
-            tot_due_now = seettu_map.get(mid, {}).get("due", 0.00)
+            m_seettu_info = seettu_map.get(mid, {})
+            auto_fee_m = round(float(m_seettu_info.get("auto_added", 0.00)), 2)
+            tx_paid_m = round(float(m_seettu_info.get("paid_month", 0.00)), 2)
+            tot_due_now = round(max(0.00, (cur_due_init + auto_fee_m) - (cur_paid_init + tx_paid_m)), 2)
+            live_tot_seettu_due = round(live_tot_seettu_due + tot_due_now, 2)
 
             c1, c2, c3, c4, c5 = st.columns([1.0, 2.8, 1.8, 1.8, 1.8])
             with c1:
@@ -1331,6 +1337,8 @@ def _render_simple_seettu_section(
                 st.text(f"{tot_due_now:.2f}")
 
             member_seettu_inputs.append((mid, mname, due_txt, paid_txt))
+
+        st.markdown(f"**සියලු සාමාජිකයින්ගේ මුළු හිඟ සීට්ටු මුදල: රු. {live_tot_seettu_due:,.2f}**")
 
     if save_all_seettu_btn:
         clean_aof = str(as_of_ym_input).strip()[:7]
@@ -1359,7 +1367,7 @@ def _render_simple_seettu_section(
                 ok_so, err_so = safe_update_worksheet("Seettu_Opening", so_to_save[SEETTU_OPEN_COLS])
                 if ok_so:
                     st.cache_data.clear()
-                    st.success("✅ සියලුම සාමාජිකයින්ගේ හිඟ සීට්ටු මුදල් Save විය! Balance Sheet යාවත්කාලීන විය.")
+                    st.success("✅ සියලුම සාමාජිකයින්ගේ සීට්ටු දත්ත Save විය! මුළු හිඟ සීට්ටු මුදල සහ Balance Sheet යාවත්කාලීන විය.")
                     st.rerun()
                 else:
                     st.error(err_so)
@@ -1417,7 +1425,7 @@ def _render_per_member_arrears_breakdown(
             f"{act_label} — අය කොටස (රු.)": round(float(act_info.get("share", 0.00)), 2),
             f"{act_label} — ගෙවා ඇති මුදල (රු.)": round(float(act_info.get("paid", 0.00)), 2),
             f"{act_label} — වත්මන් හිඟය (රු.)": round(float(act_info.get("due", 0.00)), 2),
-            "හිඟ සීට්ටු මුදල (රු.)": round(float(s_info.get("due", 0.00)), 2),
+            "මුළු හිඟ සීට්ටු මුදල (රු.)": round(float(s_info.get("due", 0.00)), 2),
             "සියලු බෙදූ වියදම් හිඟය (රු.)": round(float(all_item_due_sum.get(mid, 0.00)), 2)
         })
 
