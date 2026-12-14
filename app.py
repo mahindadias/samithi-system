@@ -728,13 +728,19 @@ def _split_recovery_mask_series(df: pd.DataFrame, split_ids_list) -> pd.Series:
     return mask
 
 
-def compute_member_split_arrears_map(
+def compute_split_arrears_by_item(
     members_df: pd.DataFrame,
     df: pd.DataFrame,
     split_arrears_df: pd.DataFrame,
     split_open_paid_df: pd.DataFrame,
     up_to_date_str: str = ""
-) -> dict:
+):
+    """
+    Returns:
+      - arrears_by_member: {member_id: total_remaining_split_arrears}
+      - item_arrears_list: list of dicts for each split expense item:
+          {"split_id": ..., "label": ..., "category": ..., "total_due": ..., "per_member": {mid: {"share": ..., "paid": ..., "due": ...}}}
+    """
     clean_m = _clean_members_df(members_df)
     if clean_m.empty:
         clean_m = _default_members_df()
@@ -747,13 +753,18 @@ def compute_member_split_arrears_map(
     if up_to_date_str and not unified.empty:
         unified = unified[unified["Date"] <= up_to_date_str].reset_index(drop=True)
 
-    arrears_by_member = {str(r["Member_ID"]).strip(): 0.00 for _, r in clean_m.iterrows()}
+    all_mids = [str(r["Member_ID"]).strip() for _, r in clean_m.iterrows()]
+    arrears_by_member = {mid: 0.00 for mid in all_mids}
+    item_arrears_list = []
+
     if unified.empty:
-        return arrears_by_member
+        return arrears_by_member, item_arrears_list
 
     for _, srow in unified.iterrows():
         sid = str(srow["Split_ID"]).strip()
         src_tx_id = str(srow.get("Source_Tx_ID", "")).strip()
+        title = str(srow.get("Title", sid)).strip()
+        cat = str(srow.get("Category", "වෙනත් (Other)")).strip()
         share_map, _ = _get_split_share_map(clean_m, float(srow["Total_Amount"]), srow.get("Excluded_Members", ""))
 
         open_p_sub = split_open_paid_df[split_open_paid_df["Split_ID"] == sid] if not split_open_paid_df.empty else pd.DataFrame()
@@ -768,12 +779,41 @@ def compute_member_split_arrears_map(
             for mid_k, grp in rec_sub.groupby(rec_sub["Member_ID"].astype(str).str.strip()):
                 rec_by_m[mid_k] = round(float(grp["Amount"].sum()), 2)
 
-        for mid in list(arrears_by_member.keys()):
-            share_each = share_map.get(mid, 0.00)
-            paid_tot = open_p_by_m.get(mid, 0.00) + rec_by_m.get(mid, 0.00)
+        item_total_due = 0.00
+        per_member_detail = {}
+        for mid in all_mids:
+            share_each = round(float(share_map.get(mid, 0.00)), 2)
+            paid_tot = round(open_p_by_m.get(mid, 0.00) + rec_by_m.get(mid, 0.00), 2)
             rem = round(max(0.00, share_each - paid_tot), 2)
             arrears_by_member[mid] = round(arrears_by_member[mid] + rem, 2)
+            item_total_due = round(item_total_due + rem, 2)
+            per_member_detail[mid] = {
+                "share": share_each,
+                "paid": paid_tot,
+                "due": rem
+            }
 
+        item_arrears_list.append({
+            "split_id": sid,
+            "label": title,
+            "category": cat,
+            "total_due": item_total_due,
+            "per_member": per_member_detail
+        })
+
+    return arrears_by_member, item_arrears_list
+
+
+def compute_member_split_arrears_map(
+    members_df: pd.DataFrame,
+    df: pd.DataFrame,
+    split_arrears_df: pd.DataFrame,
+    split_open_paid_df: pd.DataFrame,
+    up_to_date_str: str = ""
+) -> dict:
+    arrears_by_member, _ = compute_split_arrears_by_item(
+        members_df, df, split_arrears_df, split_open_paid_df, up_to_date_str=up_to_date_str
+    )
     return arrears_by_member
 
 
@@ -881,19 +921,125 @@ def build_balance_sheet_df(
     m_df = members_df if members_df is not None else _default_members_df()
     sp_a_df = split_arrears_df if split_arrears_df is not None else pd.DataFrame(columns=SPLIT_ARREARS_COLS)
     sp_p_df = split_open_paid_df if split_open_paid_df is not None else pd.DataFrame(columns=SPLIT_OPEN_PAID_COLS)
-    split_due_map = compute_member_split_arrears_map(m_df, df, sp_a_df, sp_p_df)
-    split_arrears_receivable = round(sum(split_due_map.values()), 2)
+    _, item_arrears_list = compute_split_arrears_by_item(m_df, df, sp_a_df, sp_p_df)
 
-    total_assets = round(cash_in_hand + bank_balance + loan_receivable + split_arrears_receivable, 2)
+    # Group split arrears by expense label so each expense type/item appears individually by name on the Balance Sheet
+    grouped_expense_due = {}
+    for item in item_arrears_list:
+        lbl_name = str(item.get("label", "")).strip() or str(item.get("category", "වියදම් හිඟය")).strip()
+        due_val = round(float(item.get("total_due", 0.00)), 2)
+        asset_line_name = f"හිඟය — {lbl_name}"
+        grouped_expense_due[asset_line_name] = round(grouped_expense_due.get(asset_line_name, 0.00) + due_val, 2)
 
-    bs_df = pd.DataFrame([
-        {"වත්කම් (Assets)": "අතේ ඇති මුදල", "මුදල (රු.)": cash_in_hand, "වගකීම් සහ අරමුදල්": "සමුච්චිත සමිති අරමුදල / ශේෂය", "වගකීම් මුදල (රු.)": total_assets},
-        {"වත්කම් (Assets)": "බැංකු ගිණුම් ශේෂය", "මුදල (රු.)": bank_balance, "වගකීම් සහ අරමුදල්": "", "වගකීම් මුදල (රු.)": 0.00},
-        {"වත්කම් (Assets)": "ණය නිලධාරියා සතු ණය ශේෂය", "මුදල (රු.)": loan_receivable, "වගකීම් සහ අරමුදල්": "", "වගකීම් මුදල (රු.)": 0.00},
-        {"වත්කම් (Assets)": "සාමාජිකයින්ගෙන් ලැබිය යුතු බෙදූ වියදම් හිඟය", "මුදල (රු.)": split_arrears_receivable, "වගකීම් සහ අරමුදල්": "", "වගකීම් මුදල (රු.)": 0.00},
-        {"වත්කම් (Assets)": "මුළු වත්කම්", "මුදල (රු.)": total_assets, "වගකීම් සහ අරමුදල්": "මුළු අරමුදල් / වගකීම්", "වගකීම් මුදල (රු.)": total_assets}
-    ])
+    total_split_arrears = round(sum(grouped_expense_due.values()), 2)
+    total_assets = round(cash_in_hand + bank_balance + loan_receivable + total_split_arrears, 2)
+
+    asset_rows = [
+        {"asset_name": "අතේ ඇති මුදල", "asset_amt": cash_in_hand},
+        {"asset_name": "බැංකු ගිණුම් ශේෂය", "asset_amt": bank_balance},
+        {"asset_name": "ණය නිලධාරියා සතු ණය ශේෂය", "asset_amt": loan_receivable},
+    ]
+
+    for exp_line_name, exp_due_amt in grouped_expense_due.items():
+        asset_rows.append({"asset_name": exp_line_name, "asset_amt": exp_due_amt})
+
+    # If no split expenses exist at all yet, show a 0.00 placeholder row for split expense arrears
+    if not grouped_expense_due:
+        asset_rows.append({"asset_name": "බෙදූ වියදම් හිඟය", "asset_amt": 0.00})
+
+    liability_rows = [
+        {"liab_name": "සමුච්චිත සමිති අරමුදල / ශේෂය", "liab_amt": total_assets}
+    ]
+
+    max_len = max(len(asset_rows), len(liability_rows))
+    bs_rows = []
+    for i in range(max_len):
+        a_name = asset_rows[i]["asset_name"] if i < len(asset_rows) else ""
+        a_amt = asset_rows[i]["asset_amt"] if i < len(asset_rows) else 0.00
+        l_name = liability_rows[i]["liab_name"] if i < len(liability_rows) else ""
+        l_amt = liability_rows[i]["liab_amt"] if i < len(liability_rows) else 0.00
+        bs_rows.append({
+            "වත්කම් (Assets)": a_name,
+            "මුදල (රු.)": round(float(a_amt), 2),
+            "වගකීම් සහ අරමුදල්": l_name,
+            "වගකීම් මුදල (රු.)": round(float(l_amt), 2)
+        })
+
+    bs_rows.append({
+        "වත්කම් (Assets)": "මුළු වත්කම්",
+        "මුදල (රු.)": total_assets,
+        "වගකීම් සහ අරමුදල්": "මුළු අරමුදල් / වගකීම්",
+        "වගකීම් මුදල (රු.)": total_assets
+    })
+
+    bs_df = pd.DataFrame(bs_rows)
     return bs_df, cash_open, bank_open, total_assets
+
+
+def _render_per_member_arrears_breakdown(
+    clean_m: pd.DataFrame,
+    df: pd.DataFrame,
+    split_arrears_df: pd.DataFrame,
+    split_open_paid_df: pd.DataFrame,
+    selected_split_id: str = ""
+):
+    """
+    Renders member-by-member arrears balances for each member from first to last,
+    both for the active/selected expense item and across all split expenses.
+    """
+    _, item_arrears_list = compute_split_arrears_by_item(
+        clean_m, df, split_arrears_df, split_open_paid_df
+    )
+    if not item_arrears_list:
+        return
+
+    st.markdown("#### 👥 සාමාජිකයාගෙන් සාමාජිකයාට හිඟ ශේෂ ලැයිස්තුව (Member-by-Member Arrears)")
+
+    active_item = None
+    if selected_split_id:
+        for it in item_arrears_list:
+            if str(it["split_id"]).strip() == str(selected_split_id).strip():
+                active_item = it
+                break
+    if active_item is None:
+        active_item = item_arrears_list[-1]
+
+    all_item_due_sum = {str(r["Member_ID"]).strip(): 0.00 for _, r in clean_m.iterrows()}
+    all_item_share_sum = {str(r["Member_ID"]).strip(): 0.00 for _, r in clean_m.iterrows()}
+    all_item_paid_sum = {str(r["Member_ID"]).strip(): 0.00 for _, r in clean_m.iterrows()}
+
+    for it in item_arrears_list:
+        pm = it.get("per_member", {})
+        for mid in all_item_due_sum.keys():
+            d_info = pm.get(mid, {"share": 0.00, "paid": 0.00, "due": 0.00})
+            all_item_share_sum[mid] = round(all_item_share_sum[mid] + float(d_info.get("share", 0.00)), 2)
+            all_item_paid_sum[mid] = round(all_item_paid_sum[mid] + float(d_info.get("paid", 0.00)), 2)
+            all_item_due_sum[mid] = round(all_item_due_sum[mid] + float(d_info.get("due", 0.00)), 2)
+
+    member_rows = []
+    act_pm = active_item.get("per_member", {})
+    for idx, mrow in clean_m.iterrows():
+        mid = str(mrow["Member_ID"]).strip()
+        mname = str(mrow["Name"]).strip()
+        act_info = act_pm.get(mid, {"share": 0.00, "paid": 0.00, "due": 0.00})
+        member_rows.append({
+            "අනු අංකය": idx + 1,
+            "සාමාජික අංකය": mid,
+            "සාමාජිකයාගේ නම": mname,
+            f"{active_item['label']} — අය කොටස (රු.)": round(float(act_info.get("share", 0.00)), 2),
+            f"{active_item['label']} — ගෙවා ඇති මුදල (රු.)": round(float(act_info.get("paid", 0.00)), 2),
+            f"{active_item['label']} — වත්මන් හිඟය (රු.)": round(float(act_info.get("due", 0.00)), 2),
+            "සියලු බෙදූ වියදම් — මුළු හිඟ ශේෂය (රු.)": round(float(all_item_due_sum.get(mid, 0.00)), 2)
+        })
+
+    mem_arr_df = pd.DataFrame(member_rows)
+    st.caption(f"• තෝරාගත් වියදම: **{active_item['label']}** (මුළු හිඟය: **රු. {active_item['total_due']:,.2f}**) | සියලු බෙදූ වියදම්වල මුළු හිඟය: **රු. {sum(all_item_due_sum.values()):,.2f}**")
+    st.dataframe(
+        mem_arr_df,
+        use_container_width=True,
+        hide_index=True,
+        column_config=_decimal_column_config(mem_arr_df)
+    )
 
 
 def _edit_split_expense_item(
@@ -1045,20 +1191,20 @@ def show_expense_split_and_recovery_tab(
 
     st.subheader("🧾 වියදම් & සීට්ටු සමානව බෙදීම & සාමාජික මුදල් ගිණුම් පෝරමය")
     st.info(
-        f"• සමිතියෙන් ගෙවූ වියදමක් / **සීට්ටු මුදලක්** හෝ **අවුරුද්ද මැදදී දැනටමත් තියෙන හිඟ වියදමක්** ඇතුළත් කරන විට, **බෙදීමෙන් බැහැර කළ යුතු සාමාජිකයින්** (1, 2, 3...) තෝරා ඉතිරි සාමාජිකයින් (උදා: 38 දෙනා) අතර මුදල සමානව බෙදන්න පුළුවන්.\n"
-        "• බැහැර කළ සාමාජිකයින් වෙනස් කරන විට මුළු මුදල ඉතිරි සාමාජික සංඛ්‍යාවෙන් ස්වයංක්‍රීයව නැවත බෙදේ."
+        f"• සමිතියෙන් ගෙවූ වියදමක් / **පරිත්‍යාගයක් / සීට්ටු මුදලක්** හෝ **අවුරුද්ද මැදදී දැනටමත් තියෙන හිඟ වියදමක්** ඇතුළත් කරන විට, **බෙදීමෙන් බැහැර කළ යුතු සාමාජිකයින්** (1, 2, 3...) තෝරා ඉතිරි සාමාජිකයින් (උදා: 38 දෙනා) අතර මුදල සමානව බෙදන්න පුළුවන්.\n"
+        "• එම වියදමේ නමින්ම **Balance Sheet** එකේ වෙනම හිඟ line එකක් සෑදෙන අතර, **සාමාජිකයාගෙන් සාමාජිකයාට** හිඟ ශේෂයන් පහළින් පෙන්වයි."
     )
 
     col_add_new, col_add_open = st.columns(2)
     exp_cat_choices = [c for c in EXPENSE_CATEGORIES if c != "ණය නිලධාරියාට ණය මුදල් දීම"]
 
     with col_add_new:
-        with st.expander("➕ 1. නව සමිති වියදමක් / සීට්ටුවක් ඇතුළත් කර බෙදන්න"):
+        with st.expander("➕ 1. නව සමිති වියදමක් / පරිත්‍යාගයක් / සීට්ටුවක් ඇතුළත් කර බෙදන්න"):
             with st.form("quick_split_expense_form", clear_on_submit=False):
                 q_date = st.date_input("වියදම් දිනය", value=date.today(), key="q_split_date")
                 q_cat = st.selectbox("වියදම් කාණ්ඩය", exp_cat_choices, key="q_split_cat")
                 q_title = st.text_input(
-                    "Summary Sheet තීරුවේ පෙනෙන නම (උදා: පරිත්‍යාගය / මරණාධාර / සීට්ටුව)",
+                    "Balance Sheet & Summary Sheet වල පෙනෙන නම (හිස්ව තැබුවොත් කාණ්ඩයේ නම ගනී)",
                     value="",
                     key="q_split_title"
                 )
@@ -1138,8 +1284,8 @@ def show_expense_split_and_recovery_tab(
                 op_date = st.date_input("අදාළ දිනය", value=date.today(), key="op_split_date")
                 op_cat = st.selectbox("වියදම් කාණ්ඩය", exp_cat_choices, key="op_split_cat")
                 op_title = st.text_input(
-                    "හිඟ වියදමේ / සීට්ටුවේ නම (Summary Sheet තීරුවට)",
-                    placeholder="උදා: පෙර පරිත්‍යාගය / මරණාධාර / සීට්ටුව",
+                    "හිඟ වියදමේ / සීට්ටුවේ නම (Balance Sheet & Summary Sheet වලට)",
+                    placeholder="උදා: පරිත්‍යාගය / මරණාධාර / සීට්ටුව",
                     key="op_split_title"
                 )
                 op_amt_raw = st.text_input("මුළු වියදම / සීට්ටු මුදල (රු.)", value="0.00", key="op_split_amt")
@@ -1254,7 +1400,7 @@ def show_expense_split_and_recovery_tab(
         excl_names_str = ", ".join([id_to_label.get(x, x) for x in sorted(excl_set_active)])
         st.caption(f"🚫 **බැහැර කළ සාමාජිකයින් ({len(excl_set_active)} දෙනා — රු. 0.00):** {excl_names_str}")
     else:
-        st.warning("⚠️ මෙම වියදම සඳහා කිසිදු සාමාජිකයෙකු බැහැර කර නැත. සාමාජිකයෙකු/කිහිපදෙනෙකු බැහැර කිරීමට පහළ 'Edit' section එකෙන් Excluded Members තෝරා Save කරන්න (හෝ Google Sheet එකේ `Split_Arrears` tab එකේ `Excluded_Members` column එකේ `M35` ලෙස සඳහන් කරන්න).")
+        st.warning("⚠️ මෙම වියදම සඳහා කිසිදු සාමාජිකයෙකු බැහැර කර නැත. සාමාජිකයෙකු/කිහිපදෙනෙකු බැහැර කිරීමට පහළ 'Edit' section එකෙන් Excluded Members තෝරා Save කරන්න.")
 
     st.markdown(f"#### 📖 සාමාජික මුදල් ගිණුම් පෝරමය — **{exp_title}**")
     st.caption("• බැහැර කළ සාමාජිකයින්ගේ අය කොටස **0.00** ලෙස පෙන්වයි. ඉතිරි සාමාජිකයින්ගේ කොටස සමානව බෙදා ඇත.")
@@ -1384,10 +1530,15 @@ def show_expense_split_and_recovery_tab(
                 ok_r, err_r = batch_update_worksheets(sheets_payload)
             if ok_r:
                 st.cache_data.clear()
-                st.success("✅ සාමාජික ගෙවීම් සහ හිඟ ශේෂ සාර්ථකව Save විය! Summary Sheet, Balance Sheet සහ අනෙකුත් ගිණුම් යාවත්කාලීන වේ.")
+                st.success("✅ සාමාජික ගෙවීම් සහ හිඟ ශේෂ සාර්ථකව Save විය! Balance Sheet සහ Summary Sheet යාවත්කාලීන වේ.")
                 st.rerun()
             else:
                 st.error(err_r)
+
+    st.divider()
+    _render_per_member_arrears_breakdown(
+        clean_m, df, split_arrears_df, split_open_paid_df, selected_split_id=chosen_sid
+    )
 
     st.divider()
     st.markdown("#### ✏️ වියදම / සීට්ටුව Edit කිරීම (නම / මුදල / දිනය / කාණ්ඩය / බැහැර කළ සාමාජිකයින් වෙනස් කරන්න)")
@@ -1446,7 +1597,7 @@ def show_expense_split_and_recovery_tab(
         with ec_b:
             ed_cat = st.selectbox("වියදම් කාණ්ඩය", e_cat_list, index=cur_e_cat_idx, key=f"ed_sp_cat_{edit_sid_val}")
         with ec_c:
-            ed_title = st.text_input("වියදමේ / සීට්ටුවේ නම (Summary Sheet තීරුවට)", value=cur_e_title, key=f"ed_sp_title_{edit_sid_val}")
+            ed_title = st.text_input("වියදමේ / සීට්ටුවේ නම (Balance Sheet & Summary Sheet තීරුවට)", value=cur_e_title, key=f"ed_sp_title_{edit_sid_val}")
 
         ec_d, ec_e = st.columns([2.0, 2.5])
         with ec_d:
@@ -1892,7 +2043,7 @@ def show_entry_form(members_df: pd.DataFrame, fee_rates_df: pd.DataFrame):
 
     st.divider()
 
-    st.subheader("2️⃣ වෙනත් ආදායම් සහ වියදම් ඇතුළත් කිරීම (මරණාධාර, දඩ, ණය, සීට්ටු, වෙනත්)")
+    st.subheader("2️⃣ වෙනත් ආදායම් සහ වියදම් ඇතුළත් කිරීම (පරිත්‍යාග, මරණාධාර, දඩ, ණය, සීට්ටු, වෙනත්)")
 
     with st.form("general_tx_form", clear_on_submit=False):
         c_top1, c_top2, c_top3 = st.columns(3)
@@ -1905,8 +2056,8 @@ def show_entry_form(members_df: pd.DataFrame, fee_rates_df: pd.DataFrame):
             category = st.selectbox("කාණ්ඩය", all_cats)
 
         custom_item = st.text_input(
-            "අදාළ ආදායමේ / වියදමේ නම ('වෙනත් (Other)' තේරූ විට අනිවාර්යයි)",
-            placeholder="උදා: සමිති ශාලා කුලී / උත්සව වියදම"
+            "අදාළ ආදායමේ / වියදමේ නම (Balance Sheet හිඟ නමට / 'වෙනත් (Other)' තේරූ විට)",
+            placeholder="උදා: සමිති ශාලා කුලී / පරිත්‍යාගය"
         )
 
         c_mid1, c_mid2, c_mid3 = st.columns(3)
@@ -1938,6 +2089,7 @@ def show_entry_form(members_df: pd.DataFrame, fee_rates_df: pd.DataFrame):
         else:
             existing_df = load_transactions()[TX_COLS]
             next_id = 1 if existing_df.empty else int(pd.to_numeric(existing_df["ID"], errors="coerce").max() or 0) + 1
+            title_for_split = custom_item.strip() if custom_item.strip() else (description.strip() if description.strip() else category)
             new_row = pd.DataFrame([{
                 "ID": next_id,
                 "Date": str(t_date),
@@ -1952,12 +2104,42 @@ def show_entry_form(members_df: pd.DataFrame, fee_rates_df: pd.DataFrame):
             }])
             updated_df = pd.concat([existing_df, new_row], ignore_index=True)
             updated_df["Amount"] = pd.to_numeric(updated_df["Amount"], errors="coerce").fillna(0.00).round(2)
-            ok, err_msg = safe_update_worksheet("Transactions", updated_df)
+
+            sheets_to_save = {"Transactions": updated_df}
+            if t_type == "වියදම" and category != "ණය නිලධාරියාට ණය මුදල් දීම":
+                cur_sp = load_split_arrears()
+                sp_id_new = f"SP_{next_id}"
+                new_sp_entry = pd.DataFrame([{
+                    "Split_ID": sp_id_new,
+                    "Date": str(t_date),
+                    "Title": title_for_split,
+                    "Category": category,
+                    "Total_Amount": round(float(amount), 2),
+                    "Is_Opening": "NO",
+                    "Source_Tx_ID": str(next_id),
+                    "Excluded_Members": ""
+                }])
+                sheets_to_save["Split_Arrears"] = pd.concat([cur_sp, new_sp_entry], ignore_index=True)[SPLIT_ARREARS_COLS]
+                st.session_state["active_split_id"] = sp_id_new
+
+            ok, err_msg = batch_update_worksheets(sheets_to_save)
             if ok:
                 st.cache_data.clear()
                 st.success(f"සාර්ථකව ඇතුළත් විය! (ID #{next_id} — රු. {amount:,.2f})")
+                if t_type == "වියදම" and category != "ණය නිලධාරියාට ණය මුදල් දීම":
+                    st.rerun()
             else:
                 st.error(err_msg)
+
+    if t_type == "වියදම" and category != "ණය නිලධාරියාට ණය මුදල් දීම":
+        st.divider()
+        _render_per_member_arrears_breakdown(
+            _clean_members_df(members_df),
+            load_transactions(),
+            load_split_arrears(),
+            load_split_opening_paid(),
+            selected_split_id=st.session_state.get("active_split_id", "")
+        )
 
 
 def show_entered_data_edit_section(df: pd.DataFrame, members_df: pd.DataFrame):
@@ -2152,7 +2334,6 @@ def _inject_global_decimal_and_arrow_nav():
                 if (!el || el.tagName !== "INPUT") return;
                 const orig = (el.value || "").trim();
                 if (orig === "") return;
-                // Skip dates (e.g. 2026-12 or 2026-12-14) or Member IDs (e.g. M01)
                 if (/^\\d{4}-\\d{2}(-\\d{2})?$/.test(orig)) return;
                 if (/^[A-Za-z]+\\d+$/.test(orig)) return;
 
@@ -2198,10 +2379,9 @@ def _inject_global_decimal_and_arrow_nav():
                     const cx = r.left + r.width / 2;
 
                     const dy = direction === "down" ? (cy - curCenterY) : (curCenterY - cy);
-                    if (dy <= 6) continue; // Must be strictly below or above
+                    if (dy <= 6) continue;
 
                     const dx = Math.abs(cx - curCenterX);
-                    // Prefer inputs closely aligned horizontally (same column)
                     const score = dy + dx * 2.2;
                     if (score < bestScore) {
                         bestScore = score;
