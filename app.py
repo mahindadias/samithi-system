@@ -194,16 +194,13 @@ def _open_gspread_sheet():
 
 
 def _write_df_to_gspread_worksheet(sh, worksheet_name: str, df_data: pd.DataFrame):
-    """Writes a DataFrame directly to a gspread worksheet using a single already-opened Spreadsheet."""
+    """Writes a DataFrame directly to a gspread worksheet, creating it if missing."""
     try:
         ws = sh.worksheet(worksheet_name)
-    except Exception as err:
-        if "WorksheetNotFound" in str(err):
-            rows_needed = max(len(df_data) + 20, 100)
-            cols_needed = max(len(df_data.columns) + 5, 10)
-            ws = sh.add_worksheet(title=worksheet_name, rows=rows_needed, cols=cols_needed)
-        else:
-            raise
+    except Exception:
+        rows_needed = max(len(df_data) + 25, 100)
+        cols_needed = max(len(df_data.columns) + 5, 10)
+        ws = sh.add_worksheet(title=worksheet_name, rows=rows_needed, cols=cols_needed)
 
     clean_df = df_data.fillna("")
     rows_payload = [clean_df.columns.tolist()] + clean_df.values.tolist()
@@ -826,6 +823,67 @@ def build_balance_sheet_df(
     return bs_df, cash_open, bank_open, total_assets
 
 
+def _edit_split_expense_item(
+    target_srow: pd.Series,
+    new_date_str: str,
+    new_title: str,
+    new_cat: str,
+    new_total_amt: float,
+    new_mode: str
+):
+    """Updates an existing split expense (and its linked expense transaction if present)."""
+    sid = str(target_srow["Split_ID"]).strip()
+    src_tx_id = str(target_srow.get("Source_Tx_ID", "")).strip()
+    is_opening = str(target_srow.get("Is_Opening", "NO")).strip().upper()
+
+    cur_sp = load_split_arrears()
+    if cur_sp.empty or sid not in set(cur_sp["Split_ID"].astype(str).str.strip()):
+        new_sp_row = pd.DataFrame([{
+            "Split_ID": sid,
+            "Date": new_date_str,
+            "Title": new_title,
+            "Category": new_cat,
+            "Total_Amount": round(float(new_total_amt), 2),
+            "Is_Opening": is_opening,
+            "Source_Tx_ID": src_tx_id
+        }])
+        upd_sp = pd.concat([cur_sp, new_sp_row], ignore_index=True)[SPLIT_ARREARS_COLS]
+    else:
+        upd_sp = cur_sp.copy()
+        mask_sp = upd_sp["Split_ID"].astype(str).str.strip() == sid
+        upd_sp.loc[mask_sp, "Date"] = new_date_str
+        upd_sp.loc[mask_sp, "Title"] = new_title
+        upd_sp.loc[mask_sp, "Category"] = new_cat
+        upd_sp.loc[mask_sp, "Total_Amount"] = round(float(new_total_amt), 2)
+        upd_sp = upd_sp[SPLIT_ARREARS_COLS]
+
+    sheets_to_save = {"Split_Arrears": upd_sp}
+
+    if src_tx_id:
+        cur_tx = load_transactions()[TX_COLS].copy()
+        if not cur_tx.empty:
+            tx_num_series = pd.to_numeric(cur_tx["ID"], errors="coerce")
+            try:
+                src_num = int(float(src_tx_id))
+                m_tx = tx_num_series == src_num
+                if m_tx.any():
+                    upd_sp.loc[upd_sp["Split_ID"].astype(str).str.strip() == sid, "Source_Tx_ID"] = str(src_num)
+                    cur_tx.loc[m_tx, "Date"] = new_date_str
+                    cur_tx.loc[m_tx, "Month_Key"] = new_date_str[:7]
+                    cur_tx.loc[m_tx, "Category"] = new_cat
+                    cur_tx.loc[m_tx, "Custom_Item"] = new_title if new_cat == "වෙනත් (Other)" else ""
+                    cur_tx.loc[m_tx, "Description"] = new_title
+                    if new_mode:
+                        cur_tx.loc[m_tx, "Payment_Mode"] = new_mode
+                    cur_tx.loc[m_tx, "Amount"] = round(float(new_total_amt), 2)
+                    cur_tx["Amount"] = pd.to_numeric(cur_tx["Amount"], errors="coerce").fillna(0.00).round(2)
+                    sheets_to_save["Transactions"] = cur_tx[TX_COLS]
+            except Exception:
+                pass
+
+    return batch_update_worksheets(sheets_to_save)
+
+
 def _delete_single_split_item(target_srow: pd.Series):
     """Deletes one split expense item and its associated opening-paid and recovery entries."""
     sid = str(target_srow["Split_ID"]).strip()
@@ -906,9 +964,8 @@ def show_expense_split_and_recovery_tab(
     """
     1. Adds a new society-paid expense OR a mid-year existing unpaid/arrears expense,
        splitting the total equally among all members.
-    2. Automatically opens the member account form for the newly added / active expense
-       without needing an extra 'open' dropdown (shows quick selector only when multiple exist).
-    3. Includes both single-expense Delete and All-expenses Delete.
+    2. Automatically opens the member account form for the newly added / active expense.
+    3. Includes Edit button/form for a selected expense, single Delete, and All Delete.
     """
     clean_m = _clean_members_df(members_df)
     if clean_m.empty:
@@ -922,16 +979,13 @@ def show_expense_split_and_recovery_tab(
     )
 
     col_add_new, col_add_open = st.columns(2)
+    exp_cat_choices = [c for c in EXPENSE_CATEGORIES if c != "ණය නිලධාරියාට ණය මුදල් දීම"]
 
     with col_add_new:
         with st.expander("➕ 1. නව සමිති වියදමක් ඇතුළත් කර සමානව බෙදන්න"):
             with st.form("quick_split_expense_form", clear_on_submit=False):
                 q_date = st.date_input("වියදම් දිනය", value=date.today(), key="q_split_date")
-                q_cat = st.selectbox(
-                    "වියදම් කාණ්ඩය",
-                    [c for c in EXPENSE_CATEGORIES if c != "ණය නිලධාරියාට ණය මුදල් දීම"],
-                    key="q_split_cat"
-                )
+                q_cat = st.selectbox("වියදම් කාණ්ඩය", exp_cat_choices, key="q_split_cat")
                 q_title = st.text_input(
                     "Summary Sheet තීරුවේ පෙනෙන නම (උදා: ආර්.එම්. ජනක මහතා බැලීම සඳහා / මරණාධාර)",
                     value="",
@@ -978,10 +1032,11 @@ def show_expense_split_and_recovery_tab(
                     }])
                     upd_sp = pd.concat([cur_sp, new_sp_row], ignore_index=True)[SPLIT_ARREARS_COLS]
 
-                    ok_q, err_q = batch_update_worksheets({
-                        "Transactions": upd_tx,
-                        "Split_Arrears": upd_sp
-                    })
+                    with st.spinner("Google Sheet එකට Save වෙමින් පවතී..."):
+                        ok_q, err_q = batch_update_worksheets({
+                            "Transactions": upd_tx,
+                            "Split_Arrears": upd_sp
+                        })
                     if ok_q:
                         st.cache_data.clear()
                         st.session_state["active_split_id"] = split_id_str
@@ -995,11 +1050,7 @@ def show_expense_split_and_recovery_tab(
             st.caption("• මීට පෙර ගෙවා ඇති වියදමක දැනට තියෙන හිඟය ඇතුළත් කිරීමට මෙය භාවිතා කරන්න (මුදල් පොතේ නැවත වියදමක් ලෙස අඩු නොවේ).")
             with st.form("opening_split_arrears_form", clear_on_submit=False):
                 op_date = st.date_input("අදාළ දිනය", value=date.today(), key="op_split_date")
-                op_cat = st.selectbox(
-                    "වියදම් කාණ්ඩය",
-                    [c for c in EXPENSE_CATEGORIES if c != "ණය නිලධාරියාට ණය මුදල් දීම"],
-                    key="op_split_cat"
-                )
+                op_cat = st.selectbox("වියදම් කාණ්ඩය", exp_cat_choices, key="op_split_cat")
                 op_title = st.text_input(
                     "හිඟ වියදමේ නම (Summary Sheet තීරුවට)",
                     placeholder="උදා: ආර්.එම්. ජනක මහතා බැලීම සඳහා / පෙර මරණාධාර",
@@ -1030,7 +1081,8 @@ def show_expense_split_and_recovery_tab(
                         "Source_Tx_ID": ""
                     }])
                     upd_sp = pd.concat([cur_sp, new_op_row], ignore_index=True)[SPLIT_ARREARS_COLS]
-                    ok_op, err_op = safe_update_worksheet("Split_Arrears", upd_sp)
+                    with st.spinner("Google Sheet එකට Save වෙමින් පවතී..."):
+                        ok_op, err_op = safe_update_worksheet("Split_Arrears", upd_sp)
                     if ok_op:
                         st.cache_data.clear()
                         st.session_state["active_split_id"] = op_sid
@@ -1222,13 +1274,112 @@ def show_expense_split_and_recovery_tab(
                 final_tx_df["Amount"] = pd.to_numeric(final_tx_df["Amount"], errors="coerce").fillna(0.00).round(2)
                 sheets_payload["Transactions"] = final_tx_df
 
-            ok_r, err_r = batch_update_worksheets(sheets_payload)
+            with st.spinner("Google Sheet එකට Save වෙමින් පවතී..."):
+                ok_r, err_r = batch_update_worksheets(sheets_payload)
             if ok_r:
                 st.cache_data.clear()
                 st.success("✅ සාමාජික ගෙවීම් සහ හිඟ ශේෂ සාර්ථකව Save විය! Summary Sheet, Balance Sheet සහ අනෙකුත් ගිණුම් යාවත්කාලීන වේ.")
                 st.rerun()
             else:
                 st.error(err_r)
+
+    st.divider()
+    st.markdown("#### ✏️ වියදම Edit කිරීම (නම / මුදල / දිනය / කාණ්ඩය වෙනස් කරන්න)")
+
+    edit_split_map = {}
+    edit_split_opts = []
+    for _, srow in unified_splits.iterrows():
+        lbl_e = f"{srow['Title']} ({srow['Date']} — රු. {fmt_dec(srow['Total_Amount'])})"
+        edit_split_opts.append(lbl_e)
+        edit_split_map[lbl_e] = srow
+
+    default_edit_idx = 0
+    for idx_e, lbl_e in enumerate(edit_split_opts):
+        if str(edit_split_map[lbl_e]["Split_ID"]).strip() == chosen_sid:
+            default_edit_idx = idx_e
+            break
+
+    sel_edit_lbl = st.selectbox(
+        "Edit කිරීමට අවශ්‍ය වියදම තෝරන්න",
+        edit_split_opts,
+        index=default_edit_idx,
+        key="edit_split_item_selector"
+    )
+    target_edit_srow = edit_split_map[sel_edit_lbl]
+    edit_sid_val = str(target_edit_srow["Split_ID"]).strip()
+
+    cur_e_date = _parse_date_safe(target_edit_srow.get("Date", str(date.today())))
+    cur_e_cat = str(target_edit_srow.get("Category", exp_cat_choices[0])).strip()
+    e_cat_list = list(exp_cat_choices)
+    if cur_e_cat not in e_cat_list:
+        e_cat_list.append(cur_e_cat)
+    cur_e_cat_idx = e_cat_list.index(cur_e_cat) if cur_e_cat in e_cat_list else 0
+
+    cur_e_title = str(target_edit_srow.get("Title", "")).strip()
+    cur_e_amt_str = fmt_dec(target_edit_srow.get("Total_Amount", 0.00))
+
+    cur_e_mode = "අතේ මුදල්"
+    src_tx_for_edit = str(target_edit_srow.get("Source_Tx_ID", "")).strip()
+    if src_tx_for_edit and not df.empty:
+        tx_num_col = pd.to_numeric(df["ID"], errors="coerce")
+        try:
+            m_tx_row = df[tx_num_col == int(float(src_tx_for_edit))]
+            if not m_tx_row.empty:
+                pm_val = str(m_tx_row.iloc[0].get("Payment_Mode", "අතේ මුදල්")).strip()
+                if pm_val in ("අතේ මුදල්", "බැංකු ගිණුම"):
+                    cur_e_mode = pm_val
+        except Exception:
+            pass
+
+    with st.form(f"edit_split_expense_form_{edit_sid_val}", clear_on_submit=False):
+        ec_a, ec_b, ec_c = st.columns([1.6, 2.0, 2.4])
+        with ec_a:
+            ed_date = st.date_input("වියදම් දිනය", value=cur_e_date, key=f"ed_sp_date_{edit_sid_val}")
+        with ec_b:
+            ed_cat = st.selectbox("වියදම් කාණ්ඩය", e_cat_list, index=cur_e_cat_idx, key=f"ed_sp_cat_{edit_sid_val}")
+        with ec_c:
+            ed_title = st.text_input("වියදමේ නම (Summary Sheet තීරුවට)", value=cur_e_title, key=f"ed_sp_title_{edit_sid_val}")
+
+        ec_d, ec_e = st.columns([2.0, 2.5])
+        with ec_d:
+            ed_amt_raw = st.text_input("මුළු වියදම (රු.)", value=cur_e_amt_str, key=f"ed_sp_amt_{edit_sid_val}")
+        with ec_e:
+            ed_mode = st.radio(
+                "ගෙවූ ක්‍රමය",
+                ["අතේ මුදල්", "බැංකු ගිණුම"],
+                index=0 if cur_e_mode == "අතේ මුදල්" else 1,
+                horizontal=True,
+                key=f"ed_sp_mode_{edit_sid_val}"
+            )
+
+        edit_sp_submit_btn = st.form_submit_button(
+            "💾 වියදම Edit කර Save කරන්න (Edit Expense)",
+            type="primary",
+            use_container_width=True
+        )
+
+    if edit_sp_submit_btn:
+        ed_amt_val = parse_decimal_amount(ed_amt_raw)
+        ed_title_clean = ed_title.strip() if ed_title.strip() else ed_cat
+        if ed_amt_val is None or ed_amt_val <= 0:
+            st.error("කරුණාකර 0 ට වැඩි වලංගු මුළු වියදම් මුදලක් ඇතුළත් කරන්න.")
+        else:
+            with st.spinner("වියදම Edit වෙමින් පවතී..."):
+                ok_ed, err_ed = _edit_split_expense_item(
+                    target_edit_srow,
+                    str(ed_date),
+                    ed_title_clean,
+                    ed_cat,
+                    ed_amt_val,
+                    ed_mode
+                )
+            if ok_ed:
+                st.cache_data.clear()
+                st.session_state["active_split_id"] = edit_sid_val
+                st.success(f"✅ '{ed_title_clean}' (රු. {ed_amt_val:,.2f}) සාර්ථකව Edit/Update කරන ලදී!")
+                st.rerun()
+            else:
+                st.error(err_ed)
 
     st.divider()
     st.markdown("#### 🗑️ වියදම් Delete කිරීම (එක වියදමක් හෝ සියලුම වියදම් All Delete)")
@@ -1240,7 +1391,6 @@ def show_expense_split_and_recovery_tab(
         one_del_map = {}
         one_del_opts = []
         for _, srow in unified_splits.iterrows():
-            sid = str(srow["Split_ID"])
             lbl_d = f"{srow['Title']} ({srow['Date']} — රු. {fmt_dec(srow['Total_Amount'])})"
             one_del_opts.append(lbl_d)
             one_del_map[lbl_d] = srow
