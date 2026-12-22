@@ -352,7 +352,7 @@ def normalize_school_label(val: str) -> str:
 
 
 def normalize_nic(nic_val: str) -> str:
-    return re.sub(r"[\s\-]+", "", str(nic_val or "")).upper()
+    return re.sub(r"[\s\-'\"]+", "", str(nic_val or "")).rstrip(",").upper()
 
 
 def is_valid_nic(nic_val: str) -> bool:
@@ -383,8 +383,30 @@ def parse_date_safe(val) -> date | None:
         return None
 
 
+def parse_flexible_date(val) -> date | None:
+    if val is None or val == "":
+        return None
+    if isinstance(val, datetime):
+        return val.date()
+    if isinstance(val, date):
+        return val
+    txt = str(val).strip()
+    if not txt:
+        return None
+    for fmt in ("%Y-%m-%d", "%d/%m/%Y", "%m/%d/%Y", "%Y/%m/%d", "%d-%m-%Y", "%m-%d-%Y"):
+        try:
+            return datetime.strptime(txt, fmt).date()
+        except ValueError:
+            pass
+    return parse_date_safe(txt)
+
+
+def format_date_input_text(val) -> str:
+    d = parse_flexible_date(val)
+    return d.strftime("%Y-%m-%d") if d else (str(val).strip() if val else "")
+
+
 def parse_dob_from_nic(nic_val: str) -> date | None:
-    """Strict Sri Lankan NIC parser (9-digit V/X and 12-digit); returns None for invalid NICs."""
     s = normalize_nic(nic_val)
     if not is_valid_nic(s):
         return None
@@ -419,7 +441,6 @@ def parse_dob_from_nic(nic_val: str) -> date | None:
 
 
 def calc_pension_date_from_nic(nic_val: str) -> str:
-    """Returns YYYY-MM-DD 60-year Pension Date only for valid NICs; otherwise ''."""
     dob = parse_dob_from_nic(nic_val)
     if not dob:
         return ""
@@ -429,7 +450,7 @@ def calc_pension_date_from_nic(nic_val: str) -> str:
 def calc_duration(d):
     if not d:
         return ""
-    dt = d if isinstance(d, date) else parse_date_safe(d)
+    dt = d if isinstance(d, date) else parse_flexible_date(d)
     if not dt:
         return ""
     today = date.today()
@@ -440,7 +461,6 @@ def calc_duration(d):
 
 
 def enrich_teachers_df(df_t: pd.DataFrame) -> tuple[pd.DataFrame, bool]:
-    """Auto-fills DOB column with 60-year Pension Date only for valid NICs; clears invalid ones."""
     if df_t is None or df_t.empty:
         return pd.DataFrame(columns=TEACHER_COLS), False
     work = df_t.copy().reindex(columns=TEACHER_COLS, fill_value="").fillna("").astype(str)
@@ -452,14 +472,14 @@ def enrich_teachers_df(df_t: pd.DataFrame) -> tuple[pd.DataFrame, bool]:
             work.at[idx, "DOB"] = pension_s
             changed = True
 
-        fd_d = parse_date_safe(r.get("First_Appointment_Date", ""))
+        fd_d = parse_flexible_date(r.get("First_Appointment_Date", ""))
         if fd_d:
             dur = calc_duration(fd_d)
             if str(r.get("Total_Service_Duration", "")).strip() != dur:
                 work.at[idx, "Total_Service_Duration"] = dur
                 changed = True
 
-        sd_d = parse_date_safe(r.get("Present_School_Date", ""))
+        sd_d = parse_flexible_date(r.get("Present_School_Date", ""))
         if sd_d:
             dur = calc_duration(sd_d)
             if str(r.get("School_Service_Duration", "")).strip() != dur:
@@ -547,7 +567,7 @@ def get_sheet():
     return get_client().open(SHEET_NAME)
 
 
-def ensure_ws(sh, title: str, headers: list[str], rows: int = 1000):
+def ensure_ws(sh, title: str, headers: list[str], rows: int = 1500):
     try:
         ws = sh.worksheet(title)
     except gspread.WorksheetNotFound:
@@ -569,7 +589,6 @@ def _col_letter(col_idx_1based: int) -> str:
 
 
 def sync_dob_column_to_sheet(ws_t, df_clean: pd.DataFrame):
-    """Writes calculated Pension Dates directly into the DOB column (no formulas)."""
     headers_raw = ws_t.row_values(1)
     headers_norm = [str(h).strip().upper() for h in headers_raw]
     if "DOB" not in headers_norm or df_clean.empty:
@@ -582,7 +601,7 @@ def sync_dob_column_to_sheet(ws_t, df_clean: pd.DataFrame):
 
 def load_sheet_data(auto_sync_dob: bool = True, force_sync: bool = False):
     sh = get_sheet()
-    ws_t = ensure_ws(sh, TEACHERS_WS_NAME, TEACHER_COLS, rows=1000)
+    ws_t = ensure_ws(sh, TEACHERS_WS_NAME, TEACHER_COLS, rows=1500)
     t_vals = ws_t.get_all_values()
     changed = False
     if len(t_vals) > 1:
@@ -627,7 +646,7 @@ def load_sheet_data(auto_sync_dob: bool = True, force_sync: bool = False):
 
 def append_teacher_row(row_dict: dict):
     sh = get_sheet()
-    ws_t = ensure_ws(sh, TEACHERS_WS_NAME, TEACHER_COLS, rows=1000)
+    ws_t = ensure_ws(sh, TEACHERS_WS_NAME, TEACHER_COLS, rows=1500)
     enriched, _ = enrich_teachers_df(pd.DataFrame([row_dict]))
     ordered = [str(enriched.iloc[0].get(c, "")).strip() for c in TEACHER_COLS]
     ws_t.append_row(ordered, value_input_option="USER_ENTERED")
@@ -665,8 +684,8 @@ st.session_state.setdefault("entry_draft", {
     "address": "",
     "qual": None,
     "transfer": None,
-    "first_date": None,
-    "sch_date": None,
+    "first_date": "",
+    "sch_date": "",
     "app_sub": None,
     "app_sub_other": "",
     "os1": "නැත",
@@ -869,30 +888,41 @@ elif nav == "📝 ඇතුළත් කිරීම":
     with c3:
         st.markdown(f'<div class="census-box">සංගණන අංකය: {census_no or "---"}</div>', unsafe_allow_html=True)
 
+    date_mode = st.radio(
+        "දිනය ඇතුළත් කරන ක්‍රමය",
+        ["⌨️ Type Date (YYYY-MM-DD / DD/MM/YYYY)", "📅 Calendar Picker"],
+        horizontal=True,
+        index=0,
+    )
+
     p1, p2, p3 = st.columns([3, 1.5, 2])
     with p1:
-        name = st.text_input("ගුරුභවතාගේ සම්පූර්ණ නම *", value=draft["name"])
+        name = st.text_input("ගුරුභවතාගේ සම්පූර්ණ නම *", value=draft["name"], placeholder="නම type කරන්න")
         draft["name"] = name
     with p2:
         g_opts = ["ස්ත්‍රී", "පුරුෂ"]
         gender = st.selectbox("ස්ත්‍රී / පුරුෂ භාවය", g_opts, index=g_opts.index(draft["gender"]) if draft["gender"] in g_opts else 0)
         draft["gender"] = gender
     with p3:
-        nic = st.text_input("ජාතික හැඳුනුම්පත් අංකය (NIC) *", value=draft["nic"])
+        nic = st.text_input(
+            "ජාතික හැඳුනුම්පත් අංකය (NIC) *",
+            value=draft["nic"],
+            placeholder="උදා: 847420545V හෝ 198060302310",
+        )
         draft["nic"] = nic
 
-    nic_ok = is_valid_nic(nic)
-    pension_dob_str = calc_pension_date_from_nic(nic)
-    if nic.strip() and not nic_ok:
-        st.error("⚠️ වැරදි NIC format එකක් — Pension Date (DOB) හිස්ව තබනු ලැබේ.")
+    nic_clean = nic.strip()
+    pension_dob_str = calc_pension_date_from_nic(nic_clean) if nic_clean else ""
+    if nic_clean and not is_valid_nic(nic_clean):
+        st.caption("⚠️ NIC format එක සම්පූර්ණ නැත්නම්/වැරදි නම් save වුණත් DOB හිස්ව තබනු ලැබේ.")
     st.markdown(f'<div class="retirement-box">DOB (විශ්‍රාම යන දිනය - 60): {pension_dob_str or "---"}</div>', unsafe_allow_html=True)
 
     p4, p5 = st.columns(2)
     with p4:
-        phone = st.text_input("දුරකථන අංකය", value=draft["phone"])
+        phone = st.text_input("දුරකථන අංකය", value=draft["phone"], placeholder="උදා: 071-1234567")
         draft["phone"] = phone
     with p5:
-        address = st.text_input("පෞද්ගලික ලිපිනය", value=draft["address"])
+        address = st.text_input("පෞද්ගලික ලිපිනය", value=draft["address"], placeholder="ලිපිනය type කරන්න")
         draft["address"] = address
 
     s1, s2 = st.columns([3, 2])
@@ -909,13 +939,42 @@ elif nav == "📝 ඇතුළත් කිරීම":
 
     d1, d2 = st.columns(2)
     with d1:
-        first_date = st.date_input("මුල් පත්වීම් දිනය", value=draft["first_date"], min_value=date(1975, 1, 1), max_value=date.today())
-        draft["first_date"] = first_date
+        if date_mode.startswith("⌨️"):
+            first_date_raw = st.text_input(
+                "මුල් පත්වීම් දිනය (Type)",
+                value=format_date_input_text(draft["first_date"]),
+                placeholder="YYYY-MM-DD හෝ DD/MM/YYYY",
+            )
+            first_date = parse_flexible_date(first_date_raw)
+            draft["first_date"] = first_date_raw
+        else:
+            first_date = st.date_input(
+                "මුල් පත්වීම් දිනය",
+                value=parse_flexible_date(draft["first_date"]),
+                min_value=date(1975, 1, 1),
+                max_value=date.today(),
+            )
+            draft["first_date"] = first_date.strftime("%Y-%m-%d") if first_date else ""
         total_dur = calc_duration(first_date)
         st.markdown(f'<div class="duration-box">කලාපයේ සේවා කාලය: {total_dur or "---"}</div>', unsafe_allow_html=True)
+
     with d2:
-        sch_date = st.date_input("පාසලට පැමිණි දිනය", value=draft["sch_date"], min_value=date(1975, 1, 1), max_value=date.today())
-        draft["sch_date"] = sch_date
+        if date_mode.startswith("⌨️"):
+            sch_date_raw = st.text_input(
+                "පාසලට පැමිණි දිනය (Type)",
+                value=format_date_input_text(draft["sch_date"]),
+                placeholder="YYYY-MM-DD හෝ DD/MM/YYYY",
+            )
+            sch_date = parse_flexible_date(sch_date_raw)
+            draft["sch_date"] = sch_date_raw
+        else:
+            sch_date = st.date_input(
+                "පාසලට පැමිණි දිනය",
+                value=parse_flexible_date(draft["sch_date"]),
+                min_value=date(1975, 1, 1),
+                max_value=date.today(),
+            )
+            draft["sch_date"] = sch_date.strftime("%Y-%m-%d") if sch_date else ""
         sch_dur = calc_duration(sch_date)
         st.markdown(f'<div class="duration-box">පාසලේ සේවා කාලය: {sch_dur or "---"}</div>', unsafe_allow_html=True)
 
@@ -948,7 +1007,6 @@ elif nav == "📝 ඇතුළත් කිරීම":
     draft["other_details"] = other_details
 
     if st.button("💾 Save to Google Sheet", type="primary", use_container_width=True):
-        nic_clean = nic.strip()
         if school == "-- පාසල තෝරන්න --" or not name.strip() or not nic_clean:
             st.error("⚠️ පාසල, නම සහ NIC අනිවාර්යයි.")
         else:
@@ -980,10 +1038,10 @@ elif nav == "📝 ඇතුළත් කිරීම":
             st.session_state["entry_draft"] = {
                 "division": division, "school": "-- පාසල තෝරන්න --", "name": "", "gender": "ස්ත්‍රී",
                 "nic": "", "phone": "", "address": "", "qual": q_list[0], "transfer": t_list[0],
-                "first_date": None, "sch_date": None, "app_sub": master_subjects[0],
+                "first_date": "", "sch_date": "", "app_sub": master_subjects[0],
                 "app_sub_other": "", "os1": "නැත", "os2": "නැත", "os3": "නැත", "other_details": "",
             }
-            st.success("✅ Save විය & System එකෙන් `DOB` column එකට Pension Date (valid NIC නම් පමණක්) වැටුණා.")
+            st.success("✅ Save විය & System එකෙන් `DOB` column එකට Pension Date auto වැටුණා.")
             st.rerun()
 
 elif nav == "📋 නාමලේඛනය":
