@@ -318,7 +318,6 @@ _EXACT_OR_ALIAS_MAP = {
     "තාක්ෂණවේදය සඳහා විද්‍යාව": "තාක්ෂණවේදය සඳහා විද්‍යාව ගුරු",
     "ගිණුම්කරණය": "ගිණුම්කරණය ගුරු",
     "ව්‍යාපාර අධ්‍යයනය": "ව්‍යාපාර අධ්‍යනය ගුරු",
-    "ව්‍යාපාර අධ්‍යනය": "ව්‍යාපාර අධ්‍යනය ගුරු",
     "ආර්ථික විද්‍යාව": "ආර්ථික විද්‍යාව ගුරු",
     "දේශපාලන විද්‍යාව": "දේශපාලන විද්‍යාව ගුරු",
     "බෞද්ධ ශ්ෂ්ඨිචාරය": "බෞද්ධ ශිෂ්ටාචාරය ගුරු",
@@ -398,12 +397,27 @@ def normalize_nic(nic_val: str) -> str:
     return re.sub(r"[\s\-]+", "", str(nic_val or "")).upper()
 
 
-def parse_date_safe(val: str):
-    txt = str(val or "").strip()
-    if not txt:
+def parse_date_safe(val) -> date | None:
+    if val is None:
         return None
+    if isinstance(val, datetime):
+        return val.date()
+    if isinstance(val, date):
+        return val
+    txt = str(val).strip()
+    if not txt or txt.lower() in ("nan", "none", "null", "-", "nat"):
+        return None
+    txt = txt.split(" ")[0].strip()
+    for fmt in ("%Y-%m-%d", "%Y/%m/%d", "%d/%m/%Y", "%d-%m-%Y", "%m/%d/%Y"):
+        try:
+            return datetime.strptime(txt, fmt).date()
+        except ValueError:
+            pass
     try:
-        return pd.to_datetime(txt).date()
+        ts = pd.to_datetime(txt, errors="coerce")
+        if pd.isna(ts):
+            return None
+        return ts.date()
     except Exception:
         return None
 
@@ -660,32 +674,6 @@ def append_teacher_row(row_dict: dict):
     ws_t.append_row(ordered, value_input_option="USER_ENTERED")
     cur_df = st.session_state.get("df_teachers", pd.DataFrame(columns=TEACHER_COLS))
     st.session_state["df_teachers"] = pd.concat([cur_df, pd.DataFrame([ordered], columns=TEACHER_COLS)], ignore_index=True)
-
-
-def update_teacher_by_nic(original_nic_norm: str, updated_row: dict) -> bool:
-    cur_df = st.session_state.get("df_teachers", pd.DataFrame(columns=TEACHER_COLS)).copy()
-    if cur_df.empty:
-        return False
-    mask = cur_df["NIC"].apply(normalize_nic) == original_nic_norm
-    if not mask.any():
-        return False
-    enriched = enrich_teachers_df(pd.DataFrame([updated_row])).iloc[0].to_dict()
-    for col in TEACHER_COLS:
-        if col != "Timestamp":
-            cur_df.loc[mask, col] = str(enriched.get(col, "")).strip()
-    save_teachers(cur_df)
-    return True
-
-
-def delete_teacher_by_nic(nic_norm: str) -> bool:
-    cur_df = st.session_state.get("df_teachers", pd.DataFrame(columns=TEACHER_COLS)).copy()
-    if cur_df.empty:
-        return False
-    mask = cur_df["NIC"].apply(normalize_nic) != nic_norm
-    if mask.all():
-        return False
-    save_teachers(cur_df[mask].reset_index(drop=True))
-    return True
 
 
 def save_schools(df_s: pd.DataFrame):
@@ -987,6 +975,10 @@ elif nav == "🔍 සෙවීම (Search, Print & Download)":
         st.info("දත්ත නැත.")
     else:
         clean_df, _ = deduplicate_teachers_df(df_teachers)
+        parsed_rets = clean_df["Retirement_Date"].apply(parse_date_safe)
+        in_2027_cnt = int(parsed_rets.apply(lambda d: d is not None and date(2027, 1, 1) <= d <= date(2027, 12, 31)).sum())
+        st.caption(f"Debug: Valid Pension Dates={int(parsed_rets.notna().sum())} | In 2027={in_2027_cnt}")
+
         sf = st.session_state["search_filters"]
         school_opts = sorted({normalize_school_label(x) for x in clean_df["School"].unique()})
         raw_subs = [str(x).strip() for x in clean_df["Appointment_Subject"].unique() if str(x).strip()]
@@ -1012,7 +1004,7 @@ elif nav == "🔍 සෙවීම (Search, Print & Download)":
 
             r1, r2, r3, r4, r5 = st.columns([1.2, 1.5, 1.5, 1.4, 1.4])
             with r1:
-                f_ret_year = st.text_input("Pension Year (YYYY)", value=sf["ret_year"], placeholder="උදා: 2028").strip()
+                f_ret_year = st.text_input("Pension Year (YYYY)", value=sf["ret_year"], placeholder="උදා: 2027").strip()
             with r2:
                 f_ret_from = st.date_input("Pension Date සිට", value=sf["ret_from"], min_value=date(1990, 1, 1), max_value=date(2100, 12, 31))
             with r3:
@@ -1058,11 +1050,24 @@ elif nav == "🔍 සෙවීම (Search, Print & Download)":
         if sf["name"]:
             res_df = res_df[res_df["Teacher_Name"].str.contains(sf["name"], case=False, na=False, regex=False)]
         if sf["ret_year"]:
-            res_df = res_df[res_df["Retirement_Date"].str.startswith(sf["ret_year"], na=False)]
-        if sf["ret_from"]:
-            res_df = res_df[res_df["Retirement_Date"].apply(lambda x: (parse_date_safe(x) or date.min) >= sf["ret_from"])]
-        if sf["ret_to"]:
-            res_df = res_df[res_df["Retirement_Date"].apply(lambda x: (parse_date_safe(x) or date.max) <= sf["ret_to"])]
+            res_df = res_df[res_df["Retirement_Date"].apply(lambda x: str(parse_date_safe(x) or "").startswith(sf["ret_year"]))]
+
+        ret_from_d = parse_date_safe(sf.get("ret_from"))
+        ret_to_d = parse_date_safe(sf.get("ret_to"))
+        if ret_from_d or ret_to_d:
+            def _in_pension_range(row) -> bool:
+                d_ret = parse_date_safe(row.get("Retirement_Date", ""))
+                if d_ret is None:
+                    d_ret = parse_date_safe(calc_retirement_date(row.get("DOB", ""), row.get("NIC", "")))
+                if d_ret is None:
+                    return False
+                if ret_from_d and d_ret < ret_from_d:
+                    return False
+                if ret_to_d and d_ret > ret_to_d:
+                    return False
+                return True
+            res_df = res_df[res_df.apply(_in_pension_range, axis=1)]
+
         if sf["sch_min"] > 0:
             res_df = res_df[res_df["Present_School_Date"].apply(lambda x: (calc_service_years_float(x) if calc_service_years_float(x) is not None else -1.0) >= sf["sch_min"])]
         if sf["sch_max"] > 0:
