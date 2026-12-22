@@ -356,6 +356,11 @@ def normalize_nic(nic_val: str) -> str:
     return re.sub(r"[\s\-]+", "", str(nic_val or "")).upper()
 
 
+def is_valid_nic(nic_val: str) -> bool:
+    s = normalize_nic(nic_val)
+    return bool(re.match(r"^\d{9}[VX]$", s) or re.match(r"^\d{12}$", s))
+
+
 def parse_date_safe(val) -> date | None:
     if val is None:
         return None
@@ -380,12 +385,14 @@ def parse_date_safe(val) -> date | None:
 
 
 def parse_dob_from_nic(nic_val: str) -> date | None:
-    """Parse DOB from Sri Lankan 9-digit (e.g., 675741573V) or 12-digit (e.g., 196769600961) NIC."""
+    """Strict Sri Lankan NIC parser: returns None for invalid/malformed NICs."""
     s = normalize_nic(nic_val)
-    if not s:
+    if not is_valid_nic(s):
         return None
+
     m12 = re.match(r"^(\d{4})(\d{3})\d{5}$", s)
     m9 = re.match(r"^(\d{2})(\d{3})\d{3}[VX]$", s)
+
     if m12:
         year = int(m12.group(1))
         days = int(m12.group(2))
@@ -394,14 +401,18 @@ def parse_dob_from_nic(nic_val: str) -> date | None:
         days = int(m9.group(2))
     else:
         return None
+
     if days > 500:
         days -= 500
+
     is_leap = (year % 4 == 0 and year % 100 != 0) or (year % 400 == 0)
     max_days = 366 if is_leap else 365
     if days < 1 or days > max_days:
         return None
+
     if not is_leap and days > 59:
         days -= 1
+
     try:
         return date(year, 1, 1) + timedelta(days=days - 1)
     except Exception:
@@ -409,6 +420,7 @@ def parse_dob_from_nic(nic_val: str) -> date | None:
 
 
 def calc_pension_date_from_nic(nic_val: str) -> str:
+    """Returns YYYY-MM-DD 60-year Pension Date only for valid NICs; otherwise ''."""
     dob = parse_dob_from_nic(nic_val)
     if not dob:
         return ""
@@ -429,15 +441,15 @@ def calc_duration(d):
 
 
 def enrich_teachers_df(df_t: pd.DataFrame) -> tuple[pd.DataFrame, bool]:
-    """Auto-fills DOB column with 60-year Pension Date derived from NIC."""
+    """Auto-fills DOB column with 60-year Pension Date only for valid NICs; clears invalid ones."""
     if df_t is None or df_t.empty:
         return pd.DataFrame(columns=TEACHER_COLS), False
     work = df_t.copy().reindex(columns=TEACHER_COLS, fill_value="").fillna("").astype(str)
     changed = False
     for idx, r in work.iterrows():
         nic_s = str(r.get("NIC", "")).strip()
-        pension_s = calc_pension_date_from_nic(nic_s)
-        if pension_s and str(r.get("DOB", "")).strip() != pension_s:
+        pension_s = calc_pension_date_from_nic(nic_s)  # "" if invalid NIC
+        if str(r.get("DOB", "")).strip() != pension_s:
             work.at[idx, "DOB"] = pension_s
             changed = True
 
@@ -669,6 +681,7 @@ st.session_state.setdefault("search_filters", {
     "year_to": 2035,
     "ret_from": None,
     "ret_to": None,
+    "only_invalid_nic": False,
 })
 
 with st.sidebar:
@@ -714,6 +727,10 @@ if nav == "🔍 සෙවීම (Search & Pension Year Range)":
         st.info("Google Sheet එකේ දත්ත නැත.")
     else:
         clean_df, _ = deduplicate_teachers_df(df_teachers)
+        invalid_cnt = int((~clean_df["NIC"].apply(is_valid_nic)).sum())
+        if invalid_cnt > 0:
+            st.warning(f"⚠️ වැරදි NIC තියෙන rows {invalid_cnt}ක් හමුවුණා — ඒවායේ Pension Date හිස්ව තබා ඇත.")
+
         sf = st.session_state["search_filters"]
         school_opts = sorted({normalize_school_label(x) for x in clean_df["School"].unique()})
         raw_subs = [str(x).strip() for x in clean_df["Appointment_Subject"].unique() if str(x).strip()]
@@ -749,6 +766,8 @@ if nav == "🔍 සෙවීම (Search & Pension Year Range)":
             with y5:
                 f_ret_to = st.date_input("Exact Date දක්වා", value=sf["ret_to"], min_value=date(1990, 1, 1), max_value=date(2100, 12, 31))
 
+            f_only_inv = st.checkbox("⚠️ වැරදි NIC තියෙන අය පමණක් පෙන්වන්න", value=bool(sf.get("only_invalid_nic", False)))
+
             b1, b2 = st.columns([2, 1])
             with b1:
                 apply_btn = st.form_submit_button("🔍 Search Apply", type="primary", use_container_width=True)
@@ -761,16 +780,20 @@ if nav == "🔍 සෙවීම (Search & Pension Year Range)":
                 "genders": f_genders, "divs": f_divs, "use_year_range": bool(f_use_yr),
                 "year_from": int(f_yr_from), "year_to": int(f_yr_to),
                 "ret_from": f_ret_from, "ret_to": f_ret_to,
+                "only_invalid_nic": bool(f_only_inv),
             }
             sf = st.session_state["search_filters"]
         elif reset_btn:
             st.session_state["search_filters"] = {
                 "nic": "", "name": "", "schools": [], "subjs": [], "genders": [], "divs": [],
-                "use_year_range": False, "year_from": 2026, "year_to": 2035, "ret_from": None, "ret_to": None,
+                "use_year_range": False, "year_from": 2026, "year_to": 2035,
+                "ret_from": None, "ret_to": None, "only_invalid_nic": False,
             }
             sf = st.session_state["search_filters"]
 
         res_df = clean_df.copy()
+        if sf.get("only_invalid_nic"):
+            res_df = res_df[~res_df["NIC"].apply(is_valid_nic)]
         if sf["divs"]:
             res_df = res_df[res_df["Division"].astype(str).str.strip().isin(set(sf["divs"]))]
         if sf["schools"]:
@@ -853,7 +876,10 @@ elif nav == "📝 ඇතුළත් කිරීම":
         nic = st.text_input("ජාතික හැඳුනුම්පත් අංකය (NIC) *", value=draft["nic"])
         draft["nic"] = nic
 
+    nic_ok = is_valid_nic(nic)
     pension_dob_str = calc_pension_date_from_nic(nic)
+    if nic.strip() and not nic_ok:
+        st.error("⚠️ වැරදි NIC format එකක් — Pension Date (DOB) හිස්ව තබනු ලැබේ.")
     st.markdown(f'<div class="retirement-box">DOB (විශ්‍රාම යන දිනය - 60): {pension_dob_str or "---"}</div>', unsafe_allow_html=True)
 
     p4, p5 = st.columns(2)
@@ -952,7 +978,7 @@ elif nav == "📝 ඇතුළත් කිරීම":
                 "first_date": None, "sch_date": None, "app_sub": master_subjects[0],
                 "app_sub_other": "", "os1": "නැත", "os2": "නැත", "os3": "නැත", "other_details": "",
             }
-            st.success("✅ Save විය & Google Sheet එකේ `DOB` column එකට Pension Date වැටුණා.")
+            st.success("✅ Save විය & Google Sheet එකේ `DOB` column එකට Pension Date (valid NIC නම් පමණක්) වැටුණා.")
             st.rerun()
 
 elif nav == "📋 නාමලේඛනය":
