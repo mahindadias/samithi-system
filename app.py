@@ -648,10 +648,18 @@ def append_teacher_row(row_dict: dict):
     sh = get_sheet()
     ws_t = ensure_ws(sh, TEACHERS_WS_NAME, TEACHER_COLS, rows=1500)
     enriched, _ = enrich_teachers_df(pd.DataFrame([row_dict]))
-    ordered = [str(enriched.iloc[0].get(c, "")).strip() for c in TEACHER_COLS]
+    row_map = {c: str(enriched.iloc[0].get(c, "")).strip() for c in TEACHER_COLS}
+
+    sheet_hdrs = [str(h).strip() for h in ws_t.row_values(1)]
+    if sheet_hdrs:
+        ordered = [row_map.get(h, "") for h in sheet_hdrs]
+    else:
+        ordered = [row_map.get(c, "") for c in TEACHER_COLS]
+
     ws_t.append_row(ordered, value_input_option="USER_ENTERED")
     cur_df = st.session_state.get("df_teachers", pd.DataFrame(columns=TEACHER_COLS))
-    st.session_state["df_teachers"] = pd.concat([cur_df, pd.DataFrame([ordered], columns=TEACHER_COLS)], ignore_index=True)
+    new_row_df = pd.DataFrame([row_map], columns=TEACHER_COLS)
+    st.session_state["df_teachers"] = pd.concat([cur_df, new_row_df], ignore_index=True)
 
 
 def build_excel_download(df_out: pd.DataFrame) -> bytes:
@@ -662,9 +670,27 @@ def build_excel_download(df_out: pd.DataFrame) -> bytes:
     return buf.getvalue()
 
 
+def render_grouped_school_view(df_in: pd.DataFrame, title: str = "🏫 පාසල් අනුව වාර්තාව"):
+    st.markdown(f"#### {title}")
+    if df_in is None or df_in.empty:
+        st.info("පෙන්වීමට දත්ත නැත.")
+        return
+
+    view_df = df_in.copy()
+    if "School" not in view_df.columns:
+        view_df["School"] = "පාසල සඳහන් කර නැත"
+    view_df["_sch_grp"] = view_df["School"].apply(normalize_school_label)
+
+    display_cols = [c for c in TEACHER_COLS if c != "Timestamp"]
+    for school_name, grp in view_df.groupby("_sch_grp", sort=False):
+        with st.expander(f"{school_name} ({len(grp)})", expanded=False):
+            safe_grp = grp.reindex(columns=display_cols, fill_value="")
+            st.dataframe(safe_grp.rename(columns=COL_LABELS_SI), use_container_width=True, hide_index=True)
+
+
 if "loaded" not in st.session_state:
     try:
-        t_df, s_df, l_dict, _ = load_sheet_data(auto_sync_dob=True, force_sync=True)
+        t_df, s_df, l_dict, _ = load_sheet_data(auto_sync_dob=True, force_sync=False)
         st.session_state["df_teachers"] = t_df
         st.session_state["df_schools"] = s_df
         st.session_state["lists_dict"] = l_dict
@@ -857,6 +883,7 @@ if nav == "🔍 සෙවීම (Search & Pension Year Range)":
 
         display_cols = [c for c in TEACHER_COLS if c != "Timestamp"]
         st.dataframe(res_df[display_cols].rename(columns=COL_LABELS_SI), use_container_width=True, hide_index=True, height=420)
+        render_grouped_school_view(res_df, title="🏫 පාසල් අනුව Search ප්‍රතිඵල")
         st.markdown(f'<div class="total-banner">📊 මුළු ගුරුවරු ගණන: {len(res_df)}</div>', unsafe_allow_html=True)
         st.download_button(
             "📊 Excel (.xlsx) Download",
@@ -1034,7 +1061,11 @@ elif nav == "📝 ඇතුළත් කිරීම":
                 "Transfer_Request": transfer,
                 "Other_Details": other_details.strip(),
             }
-            append_teacher_row(row)
+            try:
+                append_teacher_row(row)
+            except Exception as e:
+                st.error(f"⚠️ Save වීමේ දෝෂයක්: {e}")
+                st.stop()
             st.session_state["entry_draft"] = {
                 "division": division, "school": "-- පාසල තෝරන්න --", "name": "", "gender": "ස්ත්‍රී",
                 "nic": "", "phone": "", "address": "", "qual": q_list[0], "transfer": t_list[0],
@@ -1049,3 +1080,4 @@ elif nav == "📋 නාමලේඛනය":
     clean_df, _ = deduplicate_teachers_df(df_teachers)
     show_cols = [c for c in TEACHER_COLS if c != "Timestamp"]
     st.dataframe(clean_df[show_cols].rename(columns=COL_LABELS_SI), use_container_width=True, hide_index=True)
+    render_grouped_school_view(clean_df, title="🏫 පාසල් අනුව නාමලේඛනය")
