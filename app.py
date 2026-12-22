@@ -1,37 +1,17 @@
-ENTRY_WIDGET_PREFIXES = (
-    "div_",
-    "sch_",
-    "name_",
-    "gen_",
-    "nic_",
-    "bday_",
-    "phone_",
-    "addr_",
-    "qual_",
-    "tr_",
-    "fdate_",
-    "sdate_",
-    "sub_",
-    "subo_",
-    "os1_",
-    "os2_",
-    "os3_",
-    "odet_",
-)
+# 1) SUBJECT_ORDER_LIST එකේ මුලටම "නැත" දාන්න ("ප්‍රාථමික ගුරු" ට උඩින්)
+SUBJECT_ORDER_LIST = [
+    "නැත",
+    "ප්‍රාථමික ගුරු",
+    # ... ඉතුරු විෂයන් එලෙසම තබන්න ...
+]
+
+# 2) DEFAULT_LISTS වල Subjects වලත් "නැත" මුලින්ම තියෙනවා
+DEFAULT_LISTS["Subjects"] = list(SUBJECT_ORDER_LIST)
 
 
-def reset_entry_form_completely():
-    """Save කළාට පස්සේ entry form එකට අදාළ සියලුම session_state keys ඉවත් කර nonce වැඩි කරයි."""
-    for k in list(st.session_state.keys()):
-        if k.startswith(ENTRY_WIDGET_PREFIXES) or k.startswith("teacher_entry_form_"):
-            del st.session_state[k]
-    st.session_state.pop("entry_draft", None)
-    st.session_state["entry_nonce"] = st.session_state.get("entry_nonce", 0) + 1
-
-
-def _clean_options_without_defaults(items: list[str]) -> list[str]:
-    blocked = {"", "නැත", "-- පාසල තෝරන්න --", "— තෝරා නැත —", "ඉල්ලුම් කර නැත"}
-    out = []
+def _clean_options_keep_none_first(items: list[str], include_none: bool = True) -> list[str]:
+    blocked = {"", "-- පාසල තෝරන්න --", "— තෝරා නැත —"}
+    out = ["නැත"] if include_none else []
     for x in items:
         s = str(x).strip()
         if s and s not in blocked and s not in out:
@@ -58,43 +38,27 @@ def render_entry_form():
         else []
     )
 
-    school_opts = _clean_options_without_defaults(sorted(set(sch_from_sheet + sch_from_teachers)))
-    div_opts = _clean_options_without_defaults(lists_dict.get("Divisions", []))
-    gender_opts = ["ස්ත්‍රී", "පුරුෂ"]
-    qual_opts = _clean_options_without_defaults(lists_dict.get("Qualifications", []))
-    transfer_opts = _clean_options_without_defaults(lists_dict.get("Transfer_Types", []))
-    subject_opts = _clean_options_without_defaults(lists_dict.get("Subjects", []))
-    other_sub_opts = ["නැත"] + subject_opts
+    school_opts = _clean_options_keep_none_first(sorted(set(sch_from_sheet + sch_from_teachers)), include_none=True)
+    div_opts = _clean_options_keep_none_first(lists_dict.get("Divisions", []), include_none=True)
+    gender_opts = ["නැත", "ස්ත්‍රී", "පුරුෂ"]
+    qual_opts = _clean_options_keep_none_first(lists_dict.get("Qualifications", []), include_none=True)
+    transfer_opts = _clean_options_keep_none_first(lists_dict.get("Transfer_Types", []), include_none=True)
+
+    raw_subjects = _clean_options_keep_none_first(lists_dict.get("Subjects", []), include_none=False)
+    subject_opts = ["නැත"] + [s for s in sort_subjects_by_custom_order(raw_subjects) if s != "නැත"]
+    other_sub_opts = list(subject_opts)
 
     with st.form(f"teacher_entry_form_{nonce}", clear_on_submit=False):
         c_div, c_sch = st.columns([1, 2])
         with c_div:
-            division = st.selectbox(
-                "කොට්ඨාසය *",
-                options=div_opts,
-                index=None,
-                placeholder="නැත",
-                key=f"div_{nonce}",
-            )
+            division = st.selectbox("කොට්ඨාසය *", options=div_opts, index=0, key=f"div_{nonce}")
         with c_sch:
-            school = st.selectbox(
-                "පාසලේ නම *",
-                options=school_opts,
-                index=None,
-                placeholder="නැත",
-                key=f"sch_{nonce}",
-            )
+            school = st.selectbox("පාසලේ නම *", options=school_opts, index=0, key=f"sch_{nonce}")
 
         c1, c2, c3 = st.columns(3)
         with c1:
             teacher_name = st.text_input("ගුරුභවතාගේ සම්පූර්ණ නම *", value="", placeholder="නැත", key=f"name_{nonce}")
-            gender = st.selectbox(
-                "ස්ත්‍රී / පුරුෂ භාවය",
-                options=gender_opts,
-                index=None,
-                placeholder="නැත",
-                key=f"gen_{nonce}",
-            )
+            gender = st.selectbox("ස්ත්‍රී / පුරුෂ භාවය", options=gender_opts, index=0, key=f"gen_{nonce}")
             nic = st.text_input("ජාතික හැඳුනුම්පත් අංකය (NIC) *", value="", placeholder="නැත", key=f"nic_{nonce}")
             birth_date_txt = st.text_input("උපන් දිනය (YYYY-MM-DD) *", value="", placeholder="නැත", key=f"bday_{nonce}")
             auto_pension = calc_pension_date_from_birth_date(birth_date_txt)
@@ -106,20 +70,8 @@ def render_entry_form():
         with c2:
             phone = st.text_input("දුරකථන අංකය", value="", placeholder="නැත", key=f"phone_{nonce}")
             address = st.text_input("පෞද්ගලික ලිපිනය", value="", placeholder="නැත", key=f"addr_{nonce}")
-            qualification = st.selectbox(
-                "සුදුසුකම",
-                options=qual_opts,
-                index=None,
-                placeholder="නැත",
-                key=f"qual_{nonce}",
-            )
-            transfer_req = st.selectbox(
-                "මාරුවීම් ඉල්ලුම්",
-                options=transfer_opts,
-                index=None,
-                placeholder="නැත",
-                key=f"tr_{nonce}",
-            )
+            qualification = st.selectbox("සුදුසුකම", options=qual_opts, index=0, key=f"qual_{nonce}")
+            transfer_req = st.selectbox("මාරුවීම් ඉල්ලුම්", options=transfer_opts, index=0, key=f"tr_{nonce}")
 
         with c3:
             first_date_txt = st.text_input("මුල් පත්වීම් දිනය (YYYY-MM-DD)", value="", placeholder="නැත", key=f"fdate_{nonce}")
@@ -135,13 +87,7 @@ def render_entry_form():
 
         c4, c5 = st.columns(2)
         with c4:
-            app_subject = st.selectbox(
-                "පත්වීම් විෂය *",
-                options=subject_opts,
-                index=None,
-                placeholder="නැත",
-                key=f"sub_{nonce}",
-            )
+            app_subject = st.selectbox("පත්වීම් විෂය *", options=subject_opts, index=0, key=f"sub_{nonce}")
             app_sub_other = st.text_input("වෙනත් ගුරුවරුන් හේතුව", value="", placeholder="නැත", key=f"subo_{nonce}")
         with c5:
             os1 = st.selectbox("වෙනත් විෂය 1", options=other_sub_opts, index=0, key=f"os1_{nonce}")
@@ -161,7 +107,13 @@ def render_entry_form():
 
     if submitted:
         b_parsed = parse_date_safe(birth_date_txt)
-        if not teacher_name.strip() or not school or not division or not app_subject or not b_parsed:
+        if (
+            not teacher_name.strip()
+            or school == "නැත"
+            or division == "නැත"
+            or app_subject == "නැත"
+            or not b_parsed
+        ):
             st.warning("⚠️ කරුණාකර කොට්ඨාසය, පාසල, ගුරුභවතාගේ නම, පත්වීම් විෂය සහ වලංගු උපන් දිනය (YYYY-MM-DD) ඇතුළත් කරන්න.")
         else:
             b_str = b_parsed.strftime("%Y-%m-%d")
