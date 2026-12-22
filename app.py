@@ -1,4 +1,3 @@
-import html
 import io
 import re
 from datetime import date, datetime, timedelta
@@ -79,6 +78,7 @@ st.markdown(
 SHEET_NAME = "Wellawaya_Teacher_Info"
 TEACHERS_WS_NAME = "Teachers"
 
+# Matches your exact Google Sheet headers (DOB stores the 60-year Pension Date)
 TEACHER_COLS = [
     "Timestamp",
     "Division",
@@ -88,8 +88,6 @@ TEACHER_COLS = [
     "Gender",
     "NIC",
     "DOB",
-    "Retirement_Date",
-    "Pension_Year",
     "Phone",
     "Address",
     "Qualification",
@@ -114,9 +112,7 @@ COL_LABELS_SI = {
     "Teacher_Name": "ගුරුභවතාගේ නම",
     "Gender": "ස්ත්‍රී/පුරුෂ",
     "NIC": "ජා.හැ. අංකය",
-    "DOB": "උපන් දිනය",
-    "Retirement_Date": "විශ්‍රාම යන දිනය",
-    "Pension_Year": "විශ්‍රාම වර්ෂය",
+    "DOB": "විශ්‍රාම යන දිනය (DOB)",
     "Phone": "දුරකථන අංකය",
     "Address": "ලිපිනය",
     "Qualification": "සුදුසුකම",
@@ -384,14 +380,12 @@ def parse_date_safe(val) -> date | None:
 
 
 def parse_dob_from_nic(nic_val: str) -> date | None:
-    """Parse DOB from Sri Lankan 9-digit (675741573V) or 12-digit (196769600961) NIC."""
+    """Parse DOB from Sri Lankan 9-digit (e.g., 675741573V) or 12-digit (e.g., 196769600961) NIC."""
     s = normalize_nic(nic_val)
     if not s:
         return None
-
     m12 = re.match(r"^(\d{4})(\d{3})\d{5}$", s)
     m9 = re.match(r"^(\d{2})(\d{3})\d{3}[VX]$", s)
-
     if m12:
         year = int(m12.group(1))
         days = int(m12.group(2))
@@ -400,38 +394,25 @@ def parse_dob_from_nic(nic_val: str) -> date | None:
         days = int(m9.group(2))
     else:
         return None
-
     if days > 500:
         days -= 500
-
     is_leap = (year % 4 == 0 and year % 100 != 0) or (year % 400 == 0)
     max_days = 366 if is_leap else 365
     if days < 1 or days > max_days:
         return None
-
     if not is_leap and days > 59:
         days -= 1
-
     try:
         return date(year, 1, 1) + timedelta(days=days - 1)
     except Exception:
         return None
 
 
-def calc_retirement_date(dob_val=None, nic_val: str = "") -> str:
-    d = dob_val if isinstance(dob_val, date) else parse_date_safe(dob_val)
-    if not d and nic_val:
-        d = parse_dob_from_nic(nic_val)
-    if not d:
+def calc_pension_date_from_nic(nic_val: str) -> str:
+    dob = parse_dob_from_nic(nic_val)
+    if not dob:
         return ""
-    return (d + relativedelta(years=60)).strftime("%Y-%m-%d")
-
-
-def calc_pension_year(ret_date_str: str, dob_val=None, nic_val: str = "") -> str:
-    d = parse_date_safe(ret_date_str)
-    if not d:
-        d = parse_date_safe(calc_retirement_date(dob_val, nic_val))
-    return str(d.year) if d else ""
+    return (dob + relativedelta(years=60)).strftime("%Y-%m-%d")
 
 
 def calc_duration(d):
@@ -447,43 +428,17 @@ def calc_duration(d):
     return f"වසර {diff.years}, මාස {diff.months}, දින {diff.days}"
 
 
-def calc_service_years_float(d) -> float | None:
-    if not d:
-        return None
-    dt = d if isinstance(d, date) else parse_date_safe(d)
-    if not dt:
-        return None
-    today = date.today()
-    if dt > today:
-        return None
-    diff = relativedelta(today, dt)
-    return diff.years + diff.months / 12.0 + diff.days / 365.25
-
-
 def enrich_teachers_df(df_t: pd.DataFrame) -> tuple[pd.DataFrame, bool]:
-    """Returns (enriched_df, changed_flag_for_sheet_sync)."""
+    """Auto-fills DOB column with 60-year Pension Date derived from NIC."""
     if df_t is None or df_t.empty:
         return pd.DataFrame(columns=TEACHER_COLS), False
     work = df_t.copy().reindex(columns=TEACHER_COLS, fill_value="").fillna("").astype(str)
     changed = False
     for idx, r in work.iterrows():
         nic_s = str(r.get("NIC", "")).strip()
-        dob_d = parse_date_safe(r.get("DOB", ""))
-        if not dob_d and nic_s:
-            nic_dob = parse_dob_from_nic(nic_s)
-            if nic_dob:
-                dob_d = nic_dob
-                work.at[idx, "DOB"] = nic_dob.strftime("%Y-%m-%d")
-                changed = True
-
-        ret_s = calc_retirement_date(dob_d, nic_s)
-        if ret_s and str(r.get("Retirement_Date", "")).strip() != ret_s:
-            work.at[idx, "Retirement_Date"] = ret_s
-            changed = True
-
-        py_s = calc_pension_year(ret_s, dob_d, nic_s)
-        if py_s and str(r.get("Pension_Year", "")).strip() != py_s:
-            work.at[idx, "Pension_Year"] = py_s
+        pension_s = calc_pension_date_from_nic(nic_s)
+        if pension_s and str(r.get("DOB", "")).strip() != pension_s:
+            work.at[idx, "DOB"] = pension_s
             changed = True
 
         fd_d = parse_date_safe(r.get("First_Appointment_Date", ""))
@@ -514,6 +469,42 @@ def deduplicate_teachers_df(df_t: pd.DataFrame) -> tuple[pd.DataFrame, int]:
     removed_cnt = before_cnt - len(dedup_non_empty)
     combined = pd.concat([dedup_non_empty, empty], ignore_index=True).drop(columns=["_nic_norm"])
     return combined, removed_cnt
+
+
+def enable_keyboard_nav():
+    components.html(
+        """
+        <script>
+        const doc = window.parent.document;
+        if (!doc.__wellawayaKeyNav) {
+            doc.__wellawayaKeyNav = true;
+            doc.addEventListener("keydown", function(e) {
+                const el = doc.activeElement;
+                if (!el) return;
+                const tag = el.tagName.toLowerCase();
+                if (tag === "textarea" && e.key === "Enter") return;
+                if (tag === "button") return;
+                if (el.getAttribute("role") === "combobox" && (e.key === "ArrowDown" || e.key === "ArrowUp")) return;
+                if (e.key === "Enter" || e.key === "ArrowDown" || e.key === "ArrowUp") {
+                    if (e.key === "Enter") e.preventDefault();
+                    const list = Array.from(doc.querySelectorAll('input:not([disabled]):not([type="hidden"]), textarea:not([disabled])'));
+                    const i = list.indexOf(el);
+                    if (i === -1) return;
+                    if (e.key === "ArrowUp" && i > 0) {
+                        e.preventDefault();
+                        list[i - 1].focus();
+                    } else if ((e.key === "Enter" || e.key === "ArrowDown") && i < list.length - 1) {
+                        e.preventDefault();
+                        list[i + 1].focus();
+                    }
+                }
+            });
+        }
+        </script>
+        """,
+        height=0,
+        width=0,
+    )
 
 
 def _normalize_service_account_info(raw_info: dict) -> dict:
@@ -549,7 +540,7 @@ def ensure_ws(sh, title: str, headers: list[str], rows: int = 1000):
     try:
         ws = sh.worksheet(title)
     except gspread.WorksheetNotFound:
-        ws = sh.add_worksheet(title=title, rows=rows, cols=max(26, len(headers) + 3))
+        ws = sh.add_worksheet(title=title, rows=rows, cols=max(24, len(headers) + 2))
         ws.update("A1", [headers], value_input_option="USER_ENTERED")
         return ws
     if not [str(h).strip() for h in ws.row_values(1)]:
@@ -557,17 +548,22 @@ def ensure_ws(sh, title: str, headers: list[str], rows: int = 1000):
     return ws
 
 
-def write_teachers_to_sheet(df_t: pd.DataFrame):
-    sh = get_sheet()
-    ws_t = ensure_ws(sh, TEACHERS_WS_NAME, TEACHER_COLS, rows=1000)
-    df_clean, _ = deduplicate_teachers_df(df_t)
-    rows = [TEACHER_COLS] + df_clean.values.tolist()
-    ws_t.clear()
-    ws_t.update("A1", rows, value_input_option="USER_ENTERED")
-    st.session_state["df_teachers"] = df_clean.copy()
+def sync_dob_column_to_sheet(ws_t, df_clean: pd.DataFrame):
+    """Writes calculated Pension Dates directly into the DOB column of Teachers worksheet."""
+    headers = [str(h).strip() for h in ws_t.row_values(1)]
+    if "DOB" not in headers or df_clean.empty:
+        return
+    dob_col_idx = headers.index("DOB") + 1
+    col_let = ""
+    n = dob_col_idx
+    while n > 0:
+        n, rem = divmod(n - 1, 26)
+        col_let = chr(65 + rem) + col_let
+    vals = [[str(x).strip()] for x in df_clean["DOB"].tolist()]
+    ws_t.update(f"{col_let}2:{col_let}{len(vals) + 1}", vals, value_input_option="USER_ENTERED")
 
 
-def load_sheet_data(auto_sync_sheet: bool = True):
+def load_sheet_data(auto_sync_dob: bool = True):
     sh = get_sheet()
     ws_t = ensure_ws(sh, TEACHERS_WS_NAME, TEACHER_COLS, rows=1000)
     t_vals = ws_t.get_all_values()
@@ -581,8 +577,8 @@ def load_sheet_data(auto_sync_sheet: bool = True):
         ]
         if non_empty_rows:
             df_t, changed = enrich_teachers_df(pd.DataFrame(non_empty_rows, columns=raw_hdrs))
-            if auto_sync_sheet and (changed or raw_hdrs != TEACHER_COLS):
-                write_teachers_to_sheet(df_t)
+            if auto_sync_dob and changed:
+                sync_dob_column_to_sheet(ws_t, df_t)
         else:
             df_t = pd.DataFrame(columns=TEACHER_COLS)
     else:
@@ -632,17 +628,35 @@ def build_excel_download(df_out: pd.DataFrame) -> bytes:
 
 if "loaded" not in st.session_state:
     try:
-        t_df, s_df, l_dict, synced = load_sheet_data(auto_sync_sheet=True)
+        t_df, s_df, l_dict, _ = load_sheet_data(auto_sync_dob=True)
         st.session_state["df_teachers"] = t_df
         st.session_state["df_schools"] = s_df
         st.session_state["lists_dict"] = l_dict
-        st.session_state["sheet_synced_msg"] = synced
         st.session_state["loaded"] = True
     except Exception as e:
         st.error(f"Google Sheet සම්බන්ධ වීමේ දෝෂයක්: {e}")
         st.stop()
 
 st.session_state.setdefault("nav", "🔍 සෙවීම (Search & Pension Year Range)")
+st.session_state.setdefault("entry_draft", {
+    "division": None,
+    "school": "-- පාසල තෝරන්න --",
+    "name": "",
+    "gender": "ස්ත්‍රී",
+    "nic": "",
+    "phone": "",
+    "address": "",
+    "qual": None,
+    "transfer": None,
+    "first_date": None,
+    "sch_date": None,
+    "app_sub": None,
+    "app_sub_other": "",
+    "os1": "නැත",
+    "os2": "නැත",
+    "os3": "නැත",
+    "other_details": "",
+})
 st.session_state.setdefault("search_filters", {
     "nic": "",
     "name": "",
@@ -650,9 +664,9 @@ st.session_state.setdefault("search_filters", {
     "subjs": [],
     "genders": [],
     "divs": [],
+    "use_year_range": False,
     "year_from": 2026,
     "year_to": 2035,
-    "use_year_range": False,
     "ret_from": None,
     "ret_to": None,
 })
@@ -670,26 +684,29 @@ with st.sidebar:
     )
     st.divider()
     st.caption(f"Sheet: **{SHEET_NAME}** → **{TEACHERS_WS_NAME}**")
-    if st.button("🔄 Sheet Reload & Sync Pension Dates", use_container_width=True):
-        t_df, s_df, l_dict, synced = load_sheet_data(auto_sync_sheet=True)
+    if st.button("🔄 Reload & Sync DOB Pension Dates", use_container_width=True):
+        t_df, s_df, l_dict, _ = load_sheet_data(auto_sync_dob=True)
         st.session_state["df_teachers"] = t_df
         st.session_state["df_schools"] = s_df
         st.session_state["lists_dict"] = l_dict
-        st.toast("Google Sheet එකේ Pension Dates sync වුණා!")
+        st.toast("DOB column synced with Pension Dates!")
 
 st.markdown(
     """
     <div class="main-header">
         <h2>🏫 වැල්ලවාය කලාප අධ්‍යාපන කාර්යාලය</h2>
-        <p style="margin:0;">ගුරු තොරතුරු කළමනාකරණ පද්ධතිය (NIC Auto Pension Date & Year Range)</p>
+        <p style="margin:0;">ගුරු තොරතුරු කළමනාකරණ පද්ධතිය (NIC → DOB Auto Pension Date)</p>
     </div>
     """,
     unsafe_allow_html=True,
 )
 
+enable_keyboard_nav()
+
 df_teachers, _ = enrich_teachers_df(st.session_state["df_teachers"])
 df_schools = st.session_state["df_schools"]
 lists_dict = st.session_state["lists_dict"]
+draft = st.session_state["entry_draft"]
 
 if nav == "🔍 සෙවීම (Search & Pension Year Range)":
     st.subheader("🔍 Pension Year Range / Date Search")
@@ -741,15 +758,15 @@ if nav == "🔍 සෙවීම (Search & Pension Year Range)":
         if apply_btn:
             st.session_state["search_filters"] = {
                 "nic": f_nic, "name": f_name, "schools": f_schools, "subjs": f_subjs,
-                "genders": f_genders, "divs": f_divs, "year_from": int(f_yr_from),
-                "year_to": int(f_yr_to), "use_year_range": bool(f_use_yr),
+                "genders": f_genders, "divs": f_divs, "use_year_range": bool(f_use_yr),
+                "year_from": int(f_yr_from), "year_to": int(f_yr_to),
                 "ret_from": f_ret_from, "ret_to": f_ret_to,
             }
             sf = st.session_state["search_filters"]
         elif reset_btn:
             st.session_state["search_filters"] = {
                 "nic": "", "name": "", "schools": [], "subjs": [], "genders": [], "divs": [],
-                "year_from": 2026, "year_to": 2035, "use_year_range": False, "ret_from": None, "ret_to": None,
+                "use_year_range": False, "year_from": 2026, "year_to": 2035, "ret_from": None, "ret_to": None,
             }
             sf = st.session_state["search_filters"]
 
@@ -773,22 +790,20 @@ if nav == "🔍 සෙවීම (Search & Pension Year Range)":
             yr_min = min(int(sf["year_from"]), int(sf["year_to"]))
             yr_max = max(int(sf["year_from"]), int(sf["year_to"]))
             def _in_yr_range(row) -> bool:
-                py = str(row.get("Pension_Year", "")).strip()
-                if not py.isdigit():
-                    py = calc_pension_year(row.get("Retirement_Date", ""), row.get("DOB", ""), row.get("NIC", ""))
-                return py.isdigit() and yr_min <= int(py) <= yr_max
+                d_p = parse_date_safe(row.get("DOB", "")) or parse_date_safe(calc_pension_date_from_nic(row.get("NIC", "")))
+                return d_p is not None and yr_min <= d_p.year <= yr_max
             res_df = res_df[res_df.apply(_in_yr_range, axis=1)]
 
         ret_from_d = parse_date_safe(sf.get("ret_from"))
         ret_to_d = parse_date_safe(sf.get("ret_to"))
         if ret_from_d or ret_to_d:
             def _in_date_range(row) -> bool:
-                d_ret = parse_date_safe(row.get("Retirement_Date", "")) or parse_date_safe(calc_retirement_date(row.get("DOB", ""), row.get("NIC", "")))
-                if d_ret is None:
+                d_p = parse_date_safe(row.get("DOB", "")) or parse_date_safe(calc_pension_date_from_nic(row.get("NIC", "")))
+                if d_p is None:
                     return False
-                if ret_from_d and d_ret < ret_from_d:
+                if ret_from_d and d_p < ret_from_d:
                     return False
-                if ret_to_d and d_ret > ret_to_d:
+                if ret_to_d and d_p > ret_to_d:
                     return False
                 return True
             res_df = res_df[res_df.apply(_in_date_range, axis=1)]
@@ -807,40 +822,103 @@ if nav == "🔍 සෙවීම (Search & Pension Year Range)":
 elif nav == "📝 ඇතුළත් කිරීම":
     st.subheader("📝 ගුරු තොරතුරු ඇතුළත් කිරීම")
     divs = lists_dict["Divisions"]
-    c1, c2 = st.columns(2)
+    cur_div = draft["division"] if draft["division"] in divs else divs[0]
+    c1, c2, c3 = st.columns([2, 3, 2])
     with c1:
-        division = st.selectbox("කොට්ඨාසය *", divs)
+        division = st.selectbox("කොට්ඨාසය *", divs, index=divs.index(cur_div))
+        draft["division"] = division
     sch_df = df_schools[df_schools["Division"] == division].sort_values("School")
     sch_opts = ["-- පාසල තෝරන්න --"] + sch_df["School"].tolist()
+    cur_sch = draft["school"] if draft["school"] in sch_opts else "-- පාසල තෝරන්න --"
     with c2:
-        school = st.selectbox("පාසලේ නම *", sch_opts)
+        school = st.selectbox("පාසලේ නම *", sch_opts, index=sch_opts.index(cur_sch))
+        draft["school"] = school
     census_no = ""
     if school != "-- පාසල තෝරන්න --":
         m = sch_df[sch_df["School"] == school]
         if not m.empty:
             census_no = str(m.iloc[0]["Census_No"]).strip()
+    with c3:
+        st.markdown(f'<div class="census-box">සංගණන අංකය: {census_no or "---"}</div>', unsafe_allow_html=True)
 
-    p1, p2, p3 = st.columns(3)
+    p1, p2, p3 = st.columns([3, 1.5, 2])
     with p1:
-        name = st.text_input("ගුරුභවතාගේ නම *")
+        name = st.text_input("ගුරුභවතාගේ සම්පූර්ණ නම *", value=draft["name"])
+        draft["name"] = name
     with p2:
-        gender = st.selectbox("ස්ත්‍රී/පුරුෂ", ["ස්ත්‍රී", "පුරුෂ"])
+        g_opts = ["ස්ත්‍රී", "පුරුෂ"]
+        gender = st.selectbox("ස්ත්‍රී / පුරුෂ භාවය", g_opts, index=g_opts.index(draft["gender"]) if draft["gender"] in g_opts else 0)
+        draft["gender"] = gender
     with p3:
-        nic = st.text_input("NIC *")
+        nic = st.text_input("ජාතික හැඳුනුම්පත් අංකය (NIC) *", value=draft["nic"])
+        draft["nic"] = nic
 
-    nic_dob = parse_dob_from_nic(nic)
-    ret_str = calc_retirement_date(nic_dob, nic)
-    py_str = calc_pension_year(ret_str, nic_dob, nic)
-    st.markdown(
-        f'<div class="retirement-box">NIC DOB: {nic_dob or "---"} | Pension Date: {ret_str or "---"} | Pension Year: {py_str or "---"}</div>',
-        unsafe_allow_html=True,
-    )
+    pension_dob_str = calc_pension_date_from_nic(nic)
+    st.markdown(f'<div class="retirement-box">DOB (විශ්‍රාම යන දිනය - 60): {pension_dob_str or "---"}</div>', unsafe_allow_html=True)
+
+    p4, p5 = st.columns(2)
+    with p4:
+        phone = st.text_input("දුරකථන අංකය", value=draft["phone"])
+        draft["phone"] = phone
+    with p5:
+        address = st.text_input("පෞද්ගලික ලිපිනය", value=draft["address"])
+        draft["address"] = address
+
+    s1, s2 = st.columns([3, 2])
+    with s1:
+        q_list = lists_dict["Qualifications"]
+        cur_q = draft["qual"] if draft["qual"] in q_list else q_list[0]
+        qual = st.selectbox("සුදුසුකම", q_list, index=q_list.index(cur_q))
+        draft["qual"] = qual
+    with s2:
+        t_list = lists_dict["Transfer_Types"]
+        cur_t = draft["transfer"] if draft["transfer"] in t_list else t_list[0]
+        transfer = st.selectbox("මාරුවීම් ඉල්ලුම්", t_list, index=t_list.index(cur_t))
+        draft["transfer"] = transfer
+
+    d1, d2 = st.columns(2)
+    with d1:
+        first_date = st.date_input("මුල් පත්වීම් දිනය", value=draft["first_date"], min_value=date(1975, 1, 1), max_value=date.today())
+        draft["first_date"] = first_date
+        total_dur = calc_duration(first_date)
+        st.markdown(f'<div class="duration-box">කලාපයේ සේවා කාලය: {total_dur or "---"}</div>', unsafe_allow_html=True)
+    with d2:
+        sch_date = st.date_input("පාසලට පැමිණි දිනය", value=draft["sch_date"], min_value=date(1975, 1, 1), max_value=date.today())
+        draft["sch_date"] = sch_date
+        sch_dur = calc_duration(sch_date)
+        st.markdown(f'<div class="duration-box">පාසලේ සේවා කාලය: {sch_dur or "---"}</div>', unsafe_allow_html=True)
 
     master_subjects = sort_subjects_by_custom_order(lists_dict["Subjects"])
-    app_sub = st.selectbox("පත්වීම් විෂය *", master_subjects)
+    opt_subjects = ["නැත"] + master_subjects
+    cur_asub = draft["app_sub"] if draft["app_sub"] in master_subjects else master_subjects[0]
+
+    sub1, sub2 = st.columns([2, 2])
+    with sub1:
+        app_sub = st.selectbox("පත්වීම් විෂය *", master_subjects, index=master_subjects.index(cur_asub))
+        draft["app_sub"] = app_sub
+    with sub2:
+        app_sub_other = ""
+        if app_sub in ("වෙනත් ගුරුවරුන්", "වෙනත්"):
+            app_sub_other = st.text_input("හේතුව *", value=draft["app_sub_other"])
+            draft["app_sub_other"] = app_sub_other
+
+    o1, o2, o3 = st.columns(3)
+    with o1:
+        os1 = st.selectbox("වෙනත් විෂය 1", opt_subjects, index=opt_subjects.index(draft["os1"]) if draft["os1"] in opt_subjects else 0)
+        draft["os1"] = os1
+    with o2:
+        os2 = st.selectbox("වෙනත් විෂය 2", opt_subjects, index=opt_subjects.index(draft["os2"]) if draft["os2"] in opt_subjects else 0)
+        draft["os2"] = os2
+    with o3:
+        os3 = st.selectbox("වෙනත් විෂය 3", opt_subjects, index=opt_subjects.index(draft["os3"]) if draft["os3"] in opt_subjects else 0)
+        draft["os3"] = os3
+
+    other_details = st.text_area("වෙනත් විස්තර", value=draft["other_details"], height=80)
+    draft["other_details"] = other_details
 
     if st.button("💾 Save to Google Sheet", type="primary", use_container_width=True):
-        if school == "-- පාසල තෝරන්න --" or not name.strip() or not nic.strip():
+        nic_clean = nic.strip()
+        if school == "-- පාසල තෝරන්න --" or not name.strip() or not nic_clean:
             st.error("⚠️ පාසල, නම සහ NIC අනිවාර්යයි.")
         else:
             row = {
@@ -850,14 +928,31 @@ elif nav == "📝 ඇතුළත් කිරීම":
                 "Census_No": census_no,
                 "Teacher_Name": name.strip(),
                 "Gender": gender,
-                "NIC": nic.strip(),
-                "DOB": nic_dob.strftime("%Y-%m-%d") if nic_dob else "",
-                "Retirement_Date": ret_str,
-                "Pension_Year": py_str,
+                "NIC": nic_clean,
+                "DOB": calc_pension_date_from_nic(nic_clean),
+                "Phone": phone.strip(),
+                "Address": address.strip(),
+                "Qualification": qual,
+                "First_Appointment_Date": first_date.strftime("%Y-%m-%d") if first_date else "",
+                "Total_Service_Duration": total_dur,
+                "Present_School_Date": sch_date.strftime("%Y-%m-%d") if sch_date else "",
+                "School_Service_Duration": sch_dur,
                 "Appointment_Subject": app_sub,
+                "Appointment_Subject_Other": app_sub_other.strip() if app_sub in ("වෙනත් ගුරුවරුන්", "වෙනත්") else "",
+                "Other_Subject_1": "" if os1 == "නැත" else os1,
+                "Other_Subject_2": "" if os2 == "නැත" else os2,
+                "Other_Subject_3": "" if os3 == "නැත" else os3,
+                "Transfer_Request": transfer,
+                "Other_Details": other_details.strip(),
             }
             append_teacher_row(row)
-            st.success("✅ Save විය & Google Sheet එකේ Pension Date/Year update විය.")
+            st.session_state["entry_draft"] = {
+                "division": division, "school": "-- පාසල තෝරන්න --", "name": "", "gender": "ස්ත්‍රී",
+                "nic": "", "phone": "", "address": "", "qual": q_list[0], "transfer": t_list[0],
+                "first_date": None, "sch_date": None, "app_sub": master_subjects[0],
+                "app_sub_other": "", "os1": "නැත", "os2": "නැත", "os3": "නැත", "other_details": "",
+            }
+            st.success("✅ Save විය & Google Sheet එකේ `DOB` column එකට Pension Date වැටුණා.")
             st.rerun()
 
 elif nav == "📋 නාමලේඛනය":
