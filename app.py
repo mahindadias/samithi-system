@@ -1,6 +1,6 @@
 import io
 import re
-from datetime import date, datetime, timedelta
+from datetime import date, datetime
 from dateutil.relativedelta import relativedelta
 import gspread
 from google.oauth2.service_account import Credentials
@@ -371,10 +371,6 @@ def parse_date_safe(val) -> date | None:
         return None
 
 
-def parse_flexible_date(val) -> date | None:
-    return parse_date_safe(val)
-
-
 def format_date_input_text(val) -> str:
     d = parse_date_safe(val)
     return d.strftime("%Y-%m-%d") if d else (str(val).strip() if val else "")
@@ -446,12 +442,16 @@ def deduplicate_teachers_df(df_t: pd.DataFrame) -> tuple[pd.DataFrame, int]:
     return combined, removed_cnt
 
 
-def enable_keyboard_nav():
+def enable_keyboard_nav_once():
+    if st.session_state.get("_key_nav_mounted"):
+        return
+    st.session_state["_key_nav_mounted"] = True
     components.html(
         """
         <script>
-        const doc = window.parent.document;
-        if (!doc.__wellawayaKeyNav) {
+        (function() {
+            const doc = window.parent.document;
+            if (doc.__wellawayaKeyNav) return;
             doc.__wellawayaKeyNav = true;
             doc.addEventListener("keydown", function(e) {
                 const el = doc.activeElement;
@@ -460,21 +460,20 @@ def enable_keyboard_nav():
                 if (tag === "textarea" && e.key === "Enter") return;
                 if (tag === "button") return;
                 if (el.getAttribute("role") === "combobox" && (e.key === "ArrowDown" || e.key === "ArrowUp")) return;
-                if (e.key === "Enter" || e.key === "ArrowDown" || e.key === "ArrowUp") {
-                    if (e.key === "Enter") e.preventDefault();
+                if (e.key === "ArrowDown" || e.key === "ArrowUp") {
                     const list = Array.from(doc.querySelectorAll('input:not([disabled]):not([type="hidden"]), textarea:not([disabled])'));
                     const i = list.indexOf(el);
                     if (i === -1) return;
                     if (e.key === "ArrowUp" && i > 0) {
                         e.preventDefault();
                         list[i - 1].focus();
-                    } else if ((e.key === "Enter" || e.key === "ArrowDown") && i < list.length - 1) {
+                    } else if (e.key === "ArrowDown" && i < list.length - 1) {
                         e.preventDefault();
                         list[i + 1].focus();
                     }
                 }
             });
-        }
+        })();
         </script>
         """,
         height=0,
@@ -577,7 +576,14 @@ def load_sheet_data(auto_sync_dob: bool = True, force_sync: bool = False):
     if len(s_vals) > 1:
         s_hdrs = [str(h).strip() for h in s_vals[0]]
         non_empty_s = [(list(r) + [""] * len(s_hdrs))[: len(s_hdrs)] for r in s_vals[1:] if any(str(x).strip() for x in r)]
-        df_s = pd.DataFrame(non_empty_s, columns=s_hdrs).reindex(columns=["Division", "School", "Census_No"], fill_value="").fillna("").astype(str) if non_empty_s else pd.DataFrame(columns=["Division", "School", "Census_No"])
+        df_s = (
+            pd.DataFrame(non_empty_s, columns=s_hdrs)
+            .reindex(columns=["Division", "School", "Census_No"], fill_value="")
+            .fillna("")
+            .astype(str)
+            if non_empty_s
+            else pd.DataFrame(columns=["Division", "School", "Census_No"])
+        )
     else:
         df_s = pd.DataFrame(columns=["Division", "School", "Census_No"])
 
@@ -709,16 +715,178 @@ st.markdown(
     unsafe_allow_html=True,
 )
 
-enable_keyboard_nav()
+enable_keyboard_nav_once()
 
-df_teachers, _ = enrich_teachers_df(st.session_state["df_teachers"])
-df_schools = st.session_state["df_schools"]
-lists_dict = st.session_state["lists_dict"]
-draft = st.session_state["entry_draft"]
 display_cols = [c for c in TEACHER_COLS if c != "Timestamp"]
+
+
+@st.fragment
+def render_entry_form():
+    st.subheader("📝 නව ගුරු තොරතුරු ඇතුළත් කිරීම")
+    draft = st.session_state["entry_draft"]
+    lists_dict = st.session_state["lists_dict"]
+    df_schools = st.session_state["df_schools"]
+    df_teachers = st.session_state["df_teachers"]
+
+    c_div, c_sch = st.columns([1, 2])
+    with c_div:
+        div_opts = lists_dict["Divisions"]
+        div_idx = div_opts.index(draft["division"]) if draft["division"] in div_opts else 0
+        division = st.selectbox("කොට්ඨාසය", div_opts, index=div_idx, key="entry_div")
+    with c_sch:
+        sch_from_sheet = sorted({normalize_school_label(x) for x in df_schools["School"].tolist() if str(x).strip()}) if not df_schools.empty else []
+        sch_from_teachers = sorted({normalize_school_label(x) for x in df_teachers["School"].tolist() if str(x).strip()}) if not df_teachers.empty else []
+        school_list = ["-- පාසල තෝරන්න --"] + sorted(set(sch_from_sheet + sch_from_teachers) - {"පාසල සඳහන් කර නැත"})
+        sch_idx = school_list.index(draft["school"]) if draft["school"] in school_list else 0
+        school = st.selectbox("පාසලේ නම", school_list, index=sch_idx, key="entry_sch")
+
+    with st.form("teacher_entry_form", clear_on_submit=False):
+        c1, c2, c3 = st.columns(3)
+        with c1:
+            teacher_name = st.text_input("ගුරුභවතාගේ නම *", value=draft["name"])
+            gender = st.selectbox("ස්ත්‍රී/පුරුෂ", ["ස්ත්‍රී", "පුරුෂ"], index=0 if draft["gender"] != "පුරුෂ" else 1)
+            nic = st.text_input("ජා.හැ. අංකය", value=draft["nic"])
+            birth_date_txt = st.text_input("උපන් දිනය (YYYY-MM-DD) *", value=draft["birth_date"], placeholder="1985-06-15")
+            auto_pension = calc_pension_date_from_birth_date(birth_date_txt)
+            st.markdown(
+                f'<div class="pension-box">🗓️ Auto Pension Date (Birth Date + 60 yrs): {auto_pension or "උපන් දිනය ඇතුළත් කරන්න"}</div>',
+                unsafe_allow_html=True,
+            )
+
+        with c2:
+            phone = st.text_input("දුරකථන අංකය", value=draft["phone"])
+            address = st.text_input("ලිපිනය", value=draft["address"])
+            qual_opts = lists_dict["Qualifications"]
+            qual_idx = qual_opts.index(draft["qual"]) if draft["qual"] in qual_opts else 0
+            qualification = st.selectbox("සුදුසුකම", qual_opts, index=qual_idx)
+            tr_opts = lists_dict["Transfer_Types"]
+            tr_idx = tr_opts.index(draft["transfer"]) if draft["transfer"] in tr_opts else 0
+            transfer_req = st.selectbox("මාරුවීම් ඉල්ලුම්", tr_opts, index=tr_idx)
+
+        with c3:
+            first_date_txt = st.text_input("මුල් පත්වීම් දිනය (YYYY-MM-DD)", value=draft["first_date"], placeholder="2015-05-01")
+            st.markdown(f'<div class="duration-box">⏳ කලාපයේ සේවා කාලය: {calc_duration(first_date_txt) or "-"}</div>', unsafe_allow_html=True)
+            sch_date_txt = st.text_input("පාසලට පැමිණි දිනය (YYYY-MM-DD)", value=draft["sch_date"], placeholder="2020-01-10")
+            st.markdown(f'<div class="duration-box">⏳ පාසලේ සේවා කාලය: {calc_duration(sch_date_txt) or "-"}</div>', unsafe_allow_html=True)
+
+        c4, c5 = st.columns(2)
+        with c4:
+            sub_opts = lists_dict["Subjects"]
+            sub_idx = sub_opts.index(draft["app_sub"]) if draft["app_sub"] in sub_opts else 0
+            app_subject = st.selectbox("පත්වීම් විෂය", sub_opts, index=sub_idx)
+            app_sub_other = st.text_input("වෙනත් ගුරුවරුන් හේතුව", value=draft["app_sub_other"])
+        with c5:
+            os1 = st.text_input("වෙනත් විෂය 1", value=draft["os1"])
+            os2 = st.text_input("වෙනත් විෂය 2", value=draft["os2"])
+            os3 = st.text_input("වෙනත් විෂය 3", value=draft["os3"])
+            other_details = st.text_input("වෙනත් විස්තර", value=draft["other_details"])
+
+        submitted = st.form_submit_button("💾 Save Teacher Record", type="primary", use_container_width=True)
+
+    if submitted:
+        b_parsed = parse_date_safe(birth_date_txt)
+        if not teacher_name.strip() or school == "-- පාසල තෝරන්න --" or not b_parsed:
+            st.warning("⚠️ කරුණාකර පාසල, ගුරුභවතාගේ නම සහ වලංගු උපන් දිනය (YYYY-MM-DD) ඇතුළත් කරන්න.")
+        else:
+            b_str = b_parsed.strftime("%Y-%m-%d")
+            pension_str = calc_pension_date_from_birth_date(b_parsed)
+            row_dict = {
+                "Timestamp": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+                "Division": division,
+                "School": school,
+                "Census_No": "",
+                "Teacher_Name": teacher_name.strip(),
+                "Gender": gender,
+                "NIC": normalize_nic(nic),
+                "Birth_Date": b_str,
+                "DOB": pension_str,
+                "Phone": phone.strip(),
+                "Address": address.strip(),
+                "Qualification": qualification,
+                "First_Appointment_Date": format_date_input_text(first_date_txt),
+                "Total_Service_Duration": calc_duration(first_date_txt),
+                "Present_School_Date": format_date_input_text(sch_date_txt),
+                "School_Service_Duration": calc_duration(sch_date_txt),
+                "Appointment_Subject": app_subject,
+                "Appointment_Subject_Other": app_sub_other.strip(),
+                "Other_Subject_1": os1.strip(),
+                "Other_Subject_2": os2.strip(),
+                "Other_Subject_3": os3.strip(),
+                "Transfer_Request": transfer_req,
+                "Other_Details": other_details.strip(),
+            }
+            append_teacher_row(row_dict)
+            st.session_state["entry_draft"] = {
+                "division": division,
+                "school": "-- පාසල තෝරන්න --",
+                "name": "",
+                "gender": "ස්ත්‍රී",
+                "nic": "",
+                "birth_date": "",
+                "phone": "",
+                "address": "",
+                "qual": None,
+                "transfer": None,
+                "first_date": "",
+                "sch_date": "",
+                "app_sub": None,
+                "app_sub_other": "",
+                "os1": "නැත",
+                "os2": "නැත",
+                "os3": "නැත",
+                "other_details": "",
+            }
+            st.success(f"✅ Save වුණා! Birth Date: {b_str} → Pension Date: {pension_str}")
+
+
+@st.fragment
+def render_list_editor():
+    st.subheader("📋 සියලුම ගුරු තොරතුරු (Edit Birth Date → Auto Pension Date)")
+    df_teachers = st.session_state["df_teachers"]
+    if df_teachers.empty:
+        st.info("දත්ත නැත.")
+        return
+
+    edit_df = df_teachers[display_cols].copy()
+    edited = st.data_editor(
+        edit_df.rename(columns=COL_LABELS_SI),
+        use_container_width=True,
+        num_rows="dynamic",
+        hide_index=True,
+        key="teachers_editor",
+    )
+    if st.button("💾 Save Changes to Google Sheet", type="primary", use_container_width=True):
+        inv_map = {v: k for k, v in COL_LABELS_SI.items()}
+        raw_edited = edited.rename(columns=inv_map)
+        raw_edited["Timestamp"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        enriched_edit, _ = enrich_teachers_df(raw_edited)
+
+        sh = get_sheet()
+        ws_t = ensure_ws(sh, TEACHERS_WS_NAME, TEACHER_COLS, rows=1500)
+        sheet_hdrs = [str(h).strip() for h in ws_t.row_values(1)] or TEACHER_COLS
+        rows_out = [
+            [str(r.get(h, "")).strip() for h in sheet_hdrs]
+            for _, r in enriched_edit.iterrows()
+        ]
+        ws_t.clear()
+        ws_t.update("A1", [sheet_hdrs] + rows_out, value_input_option="USER_ENTERED")
+        st.session_state["df_teachers"] = enriched_edit
+        st.success("✅ Google Sheet යාවත්කාලීන කළා! (Birth_Date වලින් DOB/Pension Date auto update වුණා)")
+
+    st.download_button(
+        "📥 Download Full Excel (.xlsx)",
+        data=build_excel_download(df_teachers),
+        file_name="Wellawaya_Teachers_All.xlsx",
+        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        use_container_width=True,
+    )
+
 
 if nav == "🔍 සෙවීම (Search & Pension Year Range)":
     st.subheader("🔍 Pension Year Range / Date Search (From Birth Date)")
+    df_teachers = st.session_state["df_teachers"]
+    lists_dict = st.session_state["lists_dict"]
+
     if df_teachers.empty:
         st.info("Google Sheet එකේ දත්ත නැත.")
     else:
@@ -830,143 +998,7 @@ if nav == "🔍 සෙවීම (Search & Pension Year Range)":
         )
 
 elif nav == "📝 ඇතුළත් කිරීම":
-    st.subheader("📝 නව ගුරු තොරතුරු ඇතුළත් කිරීම")
-
-    c_div, c_sch = st.columns([1, 2])
-    with c_div:
-        div_opts = lists_dict["Divisions"]
-        div_idx = div_opts.index(draft["division"]) if draft["division"] in div_opts else 0
-        division = st.selectbox("කොට්ඨාසය", div_opts, index=div_idx)
-        draft["division"] = division
-
-    with c_sch:
-        sch_from_sheet = sorted({normalize_school_label(x) for x in df_schools["School"].tolist() if str(x).strip()}) if not df_schools.empty else []
-        sch_from_teachers = sorted({normalize_school_label(x) for x in df_teachers["School"].tolist() if str(x).strip()}) if not df_teachers.empty else []
-        school_list = ["-- පාසල තෝරන්න --"] + sorted(set(sch_from_sheet + sch_from_teachers) - {"පාසල සඳහන් කර නැත"})
-        sch_idx = school_list.index(draft["school"]) if draft["school"] in school_list else 0
-        school = st.selectbox("පාසලේ නම", school_list, index=sch_idx)
-        draft["school"] = school
-
-    c1, c2, c3 = st.columns(3)
-    with c1:
-        teacher_name = st.text_input("ගුරුභවතාගේ නම *", value=draft["name"])
-        gender = st.selectbox("ස්ත්‍රී/පුරුෂ", ["ස්ත්‍රී", "පුරුෂ"], index=0 if draft["gender"] != "පුරුෂ" else 1)
-        nic = st.text_input("ජා.හැ. අංකය", value=draft["nic"])
-        birth_date_txt = st.text_input("උපන් දිනය (YYYY-MM-DD) *", value=draft["birth_date"], placeholder="1985-06-15")
-        auto_pension = calc_pension_date_from_birth_date(birth_date_txt)
-        st.markdown(
-            f'<div class="pension-box">🗓️ Auto Pension Date (Birth Date + 60 yrs): {auto_pension or "උපන් දිනය ඇතුළත් කරන්න"}</div>',
-            unsafe_allow_html=True,
-        )
-
-    with c2:
-        phone = st.text_input("දුරකථන අංකය", value=draft["phone"])
-        address = st.text_input("ලිපිනය", value=draft["address"])
-        qual_opts = lists_dict["Qualifications"]
-        qual_idx = qual_opts.index(draft["qual"]) if draft["qual"] in qual_opts else 0
-        qualification = st.selectbox("සුදුසුකම", qual_opts, index=qual_idx)
-        tr_opts = lists_dict["Transfer_Types"]
-        tr_idx = tr_opts.index(draft["transfer"]) if draft["transfer"] in tr_opts else 0
-        transfer_req = st.selectbox("මාරුවීම් ඉල්ලුම්", tr_opts, index=tr_idx)
-
-    with c3:
-        first_date_txt = st.text_input("මුල් පත්වීම් දිනය (YYYY-MM-DD)", value=draft["first_date"], placeholder="2015-05-01")
-        st.markdown(f'<div class="duration-box">⏳ කලාපයේ සේවා කාලය: {calc_duration(first_date_txt) or "-"}</div>', unsafe_allow_html=True)
-        sch_date_txt = st.text_input("පාසලට පැමිණි දිනය (YYYY-MM-DD)", value=draft["sch_date"], placeholder="2020-01-10")
-        st.markdown(f'<div class="duration-box">⏳ පාසලේ සේවා කාලය: {calc_duration(sch_date_txt) or "-"}</div>', unsafe_allow_html=True)
-
-    c4, c5 = st.columns(2)
-    with c4:
-        sub_opts = lists_dict["Subjects"]
-        sub_idx = sub_opts.index(draft["app_sub"]) if draft["app_sub"] in sub_opts else 0
-        app_subject = st.selectbox("පත්වීම් විෂය", sub_opts, index=sub_idx)
-        app_sub_other = st.text_input("වෙනත් ගුරුවරුන් හේතුව", value=draft["app_sub_other"])
-    with c5:
-        os1 = st.text_input("වෙනත් විෂය 1", value=draft["os1"])
-        os2 = st.text_input("වෙනත් විෂය 2", value=draft["os2"])
-        os3 = st.text_input("වෙනත් විෂය 3", value=draft["os3"])
-        other_details = st.text_input("වෙනත් විස්තර", value=draft["other_details"])
-
-    draft.update({
-        "name": teacher_name, "gender": gender, "nic": nic, "birth_date": birth_date_txt,
-        "phone": phone, "address": address, "qual": qualification, "transfer": transfer_req,
-        "first_date": first_date_txt, "sch_date": sch_date_txt, "app_sub": app_subject,
-        "app_sub_other": app_sub_other, "os1": os1, "os2": os2, "os3": os3,
-        "other_details": other_details,
-    })
-
-    if st.button("💾 Save Teacher Record", type="primary", use_container_width=True):
-        b_parsed = parse_date_safe(birth_date_txt)
-        if not teacher_name.strip() or school == "-- පාසල තෝරන්න --" or not b_parsed:
-            st.warning("⚠️ කරුණාකර පාසල, ගුරුභවතාගේ නම සහ වලංගු උපන් දිනය (YYYY-MM-DD) ඇතුළත් කරන්න.")
-        else:
-            b_str = b_parsed.strftime("%Y-%m-%d")
-            pension_str = calc_pension_date_from_birth_date(b_parsed)
-            row_dict = {
-                "Timestamp": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-                "Division": division,
-                "School": school,
-                "Census_No": "",
-                "Teacher_Name": teacher_name.strip(),
-                "Gender": gender,
-                "NIC": normalize_nic(nic),
-                "Birth_Date": b_str,
-                "DOB": pension_str,
-                "Phone": phone.strip(),
-                "Address": address.strip(),
-                "Qualification": qualification,
-                "First_Appointment_Date": format_date_input_text(first_date_txt),
-                "Total_Service_Duration": calc_duration(first_date_txt),
-                "Present_School_Date": format_date_input_text(sch_date_txt),
-                "School_Service_Duration": calc_duration(sch_date_txt),
-                "Appointment_Subject": app_subject,
-                "Appointment_Subject_Other": app_sub_other.strip(),
-                "Other_Subject_1": os1.strip(),
-                "Other_Subject_2": os2.strip(),
-                "Other_Subject_3": os3.strip(),
-                "Transfer_Request": transfer_req,
-                "Other_Details": other_details.strip(),
-            }
-            append_teacher_row(row_dict)
-            st.success(f"✅ Save වුණා! Birth Date: {b_str} → Pension Date: {pension_str}")
-            st.rerun()
+    render_entry_form()
 
 elif nav == "📋 නාමලේඛනය":
-    st.subheader("📋 සියලුම ගුරු තොරතුරු (Edit Birth Date → Auto Pension Date)")
-    if df_teachers.empty:
-        st.info("දත්ත නැත.")
-    else:
-        edit_df = df_teachers[display_cols].copy()
-        edited = st.data_editor(
-            edit_df.rename(columns=COL_LABELS_SI),
-            use_container_width=True,
-            num_rows="dynamic",
-            hide_index=True,
-            key="teachers_editor",
-        )
-        if st.button("💾 Save Changes to Google Sheet", type="primary", use_container_width=True):
-            inv_map = {v: k for k, v in COL_LABELS_SI.items()}
-            raw_edited = edited.rename(columns=inv_map)
-            raw_edited["Timestamp"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-            enriched_edit, _ = enrich_teachers_df(raw_edited)
-
-            sh = get_sheet()
-            ws_t = ensure_ws(sh, TEACHERS_WS_NAME, TEACHER_COLS, rows=1500)
-            sheet_hdrs = [str(h).strip() for h in ws_t.row_values(1)] or TEACHER_COLS
-            rows_out = [
-                [str(r.get(h, "")).strip() for h in sheet_hdrs]
-                for _, r in enriched_edit.iterrows()
-            ]
-            ws_t.clear()
-            ws_t.update("A1", [sheet_hdrs] + rows_out, value_input_option="USER_ENTERED")
-            st.session_state["df_teachers"] = enriched_edit
-            st.success("✅ Google Sheet යාවත්කාලීන කළා! (Birth_Date වලින් DOB/Pension Date auto update වුණා)")
-            st.rerun()
-
-        st.download_button(
-            "📥 Download Full Excel (.xlsx)",
-            data=build_excel_download(df_teachers),
-            file_name="Wellawaya_Teachers_All.xlsx",
-            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-            use_container_width=True,
-        )
+    render_list_editor()
