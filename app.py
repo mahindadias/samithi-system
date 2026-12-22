@@ -1,4 +1,3 @@
-import base64
 import io
 import re
 from datetime import date, datetime
@@ -62,21 +61,19 @@ st.markdown(
             background-color: #f8fafc;
             border-right: 1px solid #e2e8f0;
         }
-        .print-link-btn {
-            display: block;
-            width: 100%;
-            text-align: center;
-            background: #1e3a8a;
-            color: #ffffff !important;
-            text-decoration: none;
-            padding: 9px 12px;
-            border-radius: 8px;
-            font-weight: 700;
-            margin-top: 6px;
-            margin-bottom: 6px;
-        }
-        .print-link-btn:hover {
-            background: #1d4ed8;
+        @media print {
+            section[data-testid="stSidebar"],
+            header[data-testid="stHeader"],
+            .stDeployButton,
+            .main-header,
+            .no-print-ui {
+                display: none !important;
+            }
+            .main .block-container {
+                padding: 0 !important;
+                margin: 0 !important;
+                max-width: 100% !important;
+            }
         }
     </style>
     """,
@@ -681,19 +678,9 @@ def build_blank_a4_form_html(divisions: list[str], qualifications: list[str], tr
     .line {{ border-bottom: 1px dotted #6b7280; height: 18px; }}
     .sig-row {{ margin-top: 26px; display: flex; justify-content: space-between; }}
     .sig {{ width: 45%; border-top: 1px solid #111827; text-align: center; padding-top: 4px; font-size: 11px; }}
-    .no-print {{ margin-bottom: 10px; text-align: right; }}
-    @media print {{
-      .no-print {{ display: none; }}
-      body {{ padding: 0; }}
-    }}
   </style>
 </head>
 <body>
-  <div class="no-print">
-    <button onclick="window.print()" style="padding:8px 16px;background:#1e3a8a;color:#fff;border:none;border-radius:6px;cursor:pointer;font-weight:700;">
-      🖨️ Print A4 Form
-    </button>
-  </div>
   <div class="hdr">
     <h2>වැල්ලවාය කලාප අධ්‍යාපන කාර්යාලය</h2>
     <p>ගුරු තොරතුරු ඇතුළත් කිරීමේ පෝරමය (Manual Entry - A4)</p>
@@ -800,8 +787,6 @@ a4_html_sidebar = build_blank_a4_form_html(
     lists_dict_sidebar.get("Qualifications", []),
     lists_dict_sidebar.get("Transfer_Types", []),
 )
-a4_b64 = base64.b64encode(a4_html_sidebar.encode("utf-8")).decode("ascii")
-a4_data_uri = f"data:text/html;base64,{a4_b64}"
 
 with st.sidebar:
     st.markdown("### 🏫 කාර්යාල පද්ධතිය")
@@ -814,10 +799,6 @@ with st.sidebar:
         st.session_state["df_schools"] = s_df
         st.session_state["lists_dict"] = l_dict
         st.toast("Pension Dates synced from Birth_Date!")
-    st.markdown(
-        f'<a class="print-link-btn" href="{a4_data_uri}" target="_blank">🖨️ Open A4 Form (Print Tab)</a>',
-        unsafe_allow_html=True,
-    )
     st.download_button(
         "⬇️ Download A4 Blank Form (.html)",
         data=a4_html_sidebar.encode("utf-8"),
@@ -1013,19 +994,28 @@ def render_list_editor():
 
 
 def render_print_a4_page():
+    st.markdown('<div class="no-print-ui">', unsafe_allow_html=True)
     st.subheader("🖨️ A4 Blank Manual Entry Form (Print)")
-    st.markdown(
-        f'<a class="print-link-btn" href="{a4_data_uri}" target="_blank">🖨️ Open A4 Form in New Tab & Print</a>',
-        unsafe_allow_html=True,
-    )
-    st.download_button(
-        "⬇️ Download A4 Blank Form (.html)",
-        data=a4_html_sidebar.encode("utf-8"),
-        file_name="Wellawaya_Teacher_Blank_Form_A4.html",
-        mime="text/html",
-        use_container_width=True,
-    )
-    components.html(a4_html_sidebar, height=820, scrolling=True)
+    col_p, col_d = st.columns(2)
+    with col_p:
+        components.html(
+            """
+            <button onclick="window.parent.print()" style="width:100%;padding:10px 14px;background:#1e3a8a;color:#fff;border:none;border-radius:8px;font-weight:700;cursor:pointer;">
+              🖨️ Print A4 Form (Ctrl+P)
+            </button>
+            """,
+            height=52,
+        )
+    with col_d:
+        st.download_button(
+            "⬇️ Download A4 Blank Form (.html)",
+            data=a4_html_sidebar.encode("utf-8"),
+            file_name="Wellawaya_Teacher_Blank_Form_A4.html",
+            mime="text/html",
+            use_container_width=True,
+        )
+    st.markdown("</div>", unsafe_allow_html=True)
+    components.html(a4_html_sidebar, height=840, scrolling=True)
 
 
 if nav == "🔍 සෙවීම (Search & Pension Year Range)":
