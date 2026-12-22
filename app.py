@@ -121,7 +121,6 @@ COL_LABELS_SI = {
 }
 
 SUBJECT_ORDER_LIST = [
-    "නැත",
     "ප්‍රාථමික ගුරු",
     "ප්‍රාථමික ඉංග්‍රීසි ගුරු",
     "ප්‍රාථමික සෞන්දර්යය ගුරු",
@@ -274,7 +273,7 @@ SUBJECT_ORDER_LIST = [
 
 PRINCIPAL_ORDER_INDEX = SUBJECT_ORDER_LIST.index("*විදුහල්පති")
 UNLISTED_AFTER_PRINCIPAL_RANK = PRINCIPAL_ORDER_INDEX + 1
-EMPTY_SUBJECT_RANK = 0
+EMPTY_SUBJECT_RANK = PRINCIPAL_ORDER_INDEX + 2
 
 _EXACT_OR_ALIAS_MAP = {
     "ප්‍රාථමික": "ප්‍රාථමික ගුරු",
@@ -291,7 +290,7 @@ _EXACT_OR_ALIAS_MAP = {
 
 DEFAULT_LISTS = {
     "Divisions": ["නැත", "වැල්ලවාය", "බුත්තල"],
-    "Subjects": list(SUBJECT_ORDER_LIST),
+    "Subjects": ["නැත"] + list(SUBJECT_ORDER_LIST),
     "Qualifications": [
         "නැත",
         "ජාතික අධ්‍යාපන විද්‍යාපීඨ ඩිප්ලෝමා (NCOE)",
@@ -326,7 +325,7 @@ def canonical_subject_label(sub_name: str) -> str:
 def subject_rank(sub_name: str) -> tuple[int, str]:
     raw = re.sub(r"\s+", " ", str(sub_name or "").strip())
     if not raw or raw in ("සඳහන් කර නැත", "නැත"):
-        return (0, "නැත")
+        return (EMPTY_SUBJECT_RANK, raw)
     canon = canonical_subject_label(raw)
     if canon in SUBJECT_ORDER_LIST:
         return (SUBJECT_ORDER_LIST.index(canon), raw)
@@ -337,6 +336,17 @@ def subject_rank(sub_name: str) -> tuple[int, str]:
 
 def sort_subjects_by_custom_order(subjects: list[str]) -> list[str]:
     return sorted(subjects, key=subject_rank)
+
+
+def build_subject_options_none_first(subjects: list[str]) -> list[str]:
+    """'නැත' සෑමවිටම dropdown ලැයිස්තුවේ පළමුව (උඩින්ම) තබා ඉතිරි විෂයන් order කරයි."""
+    cleaned = []
+    for s in subjects:
+        txt = str(s).strip()
+        if txt and txt != "නැත" and txt not in cleaned:
+            cleaned.append(txt)
+    ordered = sort_subjects_by_custom_order(cleaned)
+    return ["නැත"] + ordered
 
 
 def normalize_school_label(val: str) -> str:
@@ -564,10 +574,9 @@ def load_sheet_data(auto_sync_dob: bool = True, force_sync: bool = False):
                 vals = [str(x).strip() for x in df_l[k].tolist() if str(x).strip()]
                 if vals:
                     lists_dict[k] = ["නැත"] + [v for v in dict.fromkeys(vals) if v != "නැත"]
-    lists_dict["Subjects"] = ["නැත"] + [
-        s for s in sort_subjects_by_custom_order(list(dict.fromkeys(SUBJECT_ORDER_LIST + lists_dict["Subjects"])))
-        if s != "නැත"
-    ]
+    lists_dict["Subjects"] = build_subject_options_none_first(
+        SUBJECT_ORDER_LIST + lists_dict["Subjects"]
+    )
     return df_t, df_s, lists_dict, changed
 
 
@@ -713,9 +722,7 @@ def render_entry_form():
     gender_opts = ["නැත", "ස්ත්‍රී", "පුරුෂ"]
     qual_opts = _options_none_first(lists_dict.get("Qualifications", []))
     transfer_opts = _options_none_first(lists_dict.get("Transfer_Types", []))
-    subject_opts = ["නැත"] + [
-        s for s in sort_subjects_by_custom_order(lists_dict.get("Subjects", [])) if s != "නැත"
-    ]
+    subject_opts = build_subject_options_none_first(lists_dict.get("Subjects", []))
 
     with st.form(f"teacher_entry_form_{nonce}", clear_on_submit=False):
         c_div, c_sch = st.columns([1, 2])
