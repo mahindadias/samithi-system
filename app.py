@@ -78,7 +78,6 @@ st.markdown(
 SHEET_NAME = "Wellawaya_Teacher_Info"
 TEACHERS_WS_NAME = "Teachers"
 
-# Matches your exact Google Sheet headers (DOB stores the 60-year Pension Date)
 TEACHER_COLS = [
     "Timestamp",
     "Division",
@@ -385,7 +384,7 @@ def parse_date_safe(val) -> date | None:
 
 
 def parse_dob_from_nic(nic_val: str) -> date | None:
-    """Strict Sri Lankan NIC parser: returns None for invalid/malformed NICs."""
+    """Strict Sri Lankan NIC parser (9-digit V/X and 12-digit); returns None for invalid NICs."""
     s = normalize_nic(nic_val)
     if not is_valid_nic(s):
         return None
@@ -448,7 +447,7 @@ def enrich_teachers_df(df_t: pd.DataFrame) -> tuple[pd.DataFrame, bool]:
     changed = False
     for idx, r in work.iterrows():
         nic_s = str(r.get("NIC", "")).strip()
-        pension_s = calc_pension_date_from_nic(nic_s)  # "" if invalid NIC
+        pension_s = calc_pension_date_from_nic(nic_s)
         if str(r.get("DOB", "")).strip() != pension_s:
             work.at[idx, "DOB"] = pension_s
             changed = True
@@ -560,22 +559,28 @@ def ensure_ws(sh, title: str, headers: list[str], rows: int = 1000):
     return ws
 
 
-def sync_dob_column_to_sheet(ws_t, df_clean: pd.DataFrame):
-    """Writes calculated Pension Dates directly into the DOB column of Teachers worksheet."""
-    headers = [str(h).strip() for h in ws_t.row_values(1)]
-    if "DOB" not in headers or df_clean.empty:
-        return
-    dob_col_idx = headers.index("DOB") + 1
-    col_let = ""
-    n = dob_col_idx
+def _col_letter(col_idx_1based: int) -> str:
+    letters = ""
+    n = col_idx_1based
     while n > 0:
         n, rem = divmod(n - 1, 26)
-        col_let = chr(65 + rem) + col_let
+        letters = chr(65 + rem) + letters
+    return letters
+
+
+def sync_dob_column_to_sheet(ws_t, df_clean: pd.DataFrame):
+    """Writes calculated Pension Dates directly into the DOB column (no formulas)."""
+    headers_raw = ws_t.row_values(1)
+    headers_norm = [str(h).strip().upper() for h in headers_raw]
+    if "DOB" not in headers_norm or df_clean.empty:
+        return
+    dob_col_idx = headers_norm.index("DOB") + 1
+    col_let = _col_letter(dob_col_idx)
     vals = [[str(x).strip()] for x in df_clean["DOB"].tolist()]
     ws_t.update(f"{col_let}2:{col_let}{len(vals) + 1}", vals, value_input_option="USER_ENTERED")
 
 
-def load_sheet_data(auto_sync_dob: bool = True):
+def load_sheet_data(auto_sync_dob: bool = True, force_sync: bool = False):
     sh = get_sheet()
     ws_t = ensure_ws(sh, TEACHERS_WS_NAME, TEACHER_COLS, rows=1000)
     t_vals = ws_t.get_all_values()
@@ -589,7 +594,7 @@ def load_sheet_data(auto_sync_dob: bool = True):
         ]
         if non_empty_rows:
             df_t, changed = enrich_teachers_df(pd.DataFrame(non_empty_rows, columns=raw_hdrs))
-            if auto_sync_dob and changed:
+            if auto_sync_dob and (changed or force_sync):
                 sync_dob_column_to_sheet(ws_t, df_t)
         else:
             df_t = pd.DataFrame(columns=TEACHER_COLS)
@@ -640,7 +645,7 @@ def build_excel_download(df_out: pd.DataFrame) -> bytes:
 
 if "loaded" not in st.session_state:
     try:
-        t_df, s_df, l_dict, _ = load_sheet_data(auto_sync_dob=True)
+        t_df, s_df, l_dict, _ = load_sheet_data(auto_sync_dob=True, force_sync=True)
         st.session_state["df_teachers"] = t_df
         st.session_state["df_schools"] = s_df
         st.session_state["lists_dict"] = l_dict
@@ -697,18 +702,18 @@ with st.sidebar:
     )
     st.divider()
     st.caption(f"Sheet: **{SHEET_NAME}** → **{TEACHERS_WS_NAME}**")
-    if st.button("🔄 Reload & Sync DOB Pension Dates", use_container_width=True):
-        t_df, s_df, l_dict, _ = load_sheet_data(auto_sync_dob=True)
+    if st.button("🔄 Force Sync DOB Pension Dates", use_container_width=True):
+        t_df, s_df, l_dict, _ = load_sheet_data(auto_sync_dob=True, force_sync=True)
         st.session_state["df_teachers"] = t_df
         st.session_state["df_schools"] = s_df
         st.session_state["lists_dict"] = l_dict
-        st.toast("DOB column synced with Pension Dates!")
+        st.toast("DOB column force-synced from system!")
 
 st.markdown(
     """
     <div class="main-header">
         <h2>🏫 වැල්ලවාය කලාප අධ්‍යාපන කාර්යාලය</h2>
-        <p style="margin:0;">ගුරු තොරතුරු කළමනාකරණ පද්ධතිය (NIC → DOB Auto Pension Date)</p>
+        <p style="margin:0;">ගුරු තොරතුරු කළමනාකරණ පද්ධතිය (System Auto DOB Pension Date)</p>
     </div>
     """,
     unsafe_allow_html=True,
@@ -978,7 +983,7 @@ elif nav == "📝 ඇතුළත් කිරීම":
                 "first_date": None, "sch_date": None, "app_sub": master_subjects[0],
                 "app_sub_other": "", "os1": "නැත", "os2": "නැත", "os3": "නැත", "other_details": "",
             }
-            st.success("✅ Save විය & Google Sheet එකේ `DOB` column එකට Pension Date (valid NIC නම් පමණක්) වැටුණා.")
+            st.success("✅ Save විය & System එකෙන් `DOB` column එකට Pension Date (valid NIC නම් පමණක්) වැටුණා.")
             st.rerun()
 
 elif nav == "📋 නාමලේඛනය":
