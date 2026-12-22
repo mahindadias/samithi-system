@@ -6,7 +6,6 @@ import gspread
 from google.oauth2.service_account import Credentials
 import pandas as pd
 import streamlit as st
-import streamlit.components.v1 as components
 
 st.set_page_config(
     page_title="වැල්ලවාය කලාප අධ්‍යාපන කාර්යාලය - ගුරු තොරතුරු පද්ධතිය",
@@ -442,45 +441,6 @@ def deduplicate_teachers_df(df_t: pd.DataFrame) -> tuple[pd.DataFrame, int]:
     return combined, removed_cnt
 
 
-def enable_keyboard_nav_once():
-    if st.session_state.get("_key_nav_mounted"):
-        return
-    st.session_state["_key_nav_mounted"] = True
-    components.html(
-        """
-        <script>
-        (function() {
-            const doc = window.parent.document;
-            if (doc.__wellawayaKeyNav) return;
-            doc.__wellawayaKeyNav = true;
-            doc.addEventListener("keydown", function(e) {
-                const el = doc.activeElement;
-                if (!el) return;
-                const tag = el.tagName.toLowerCase();
-                if (tag === "textarea" && e.key === "Enter") return;
-                if (tag === "button") return;
-                if (el.getAttribute("role") === "combobox" && (e.key === "ArrowDown" || e.key === "ArrowUp")) return;
-                if (e.key === "ArrowDown" || e.key === "ArrowUp") {
-                    const list = Array.from(doc.querySelectorAll('input:not([disabled]):not([type="hidden"]), textarea:not([disabled])'));
-                    const i = list.indexOf(el);
-                    if (i === -1) return;
-                    if (e.key === "ArrowUp" && i > 0) {
-                        e.preventDefault();
-                        list[i - 1].focus();
-                    } else if (e.key === "ArrowDown" && i < list.length - 1) {
-                        e.preventDefault();
-                        list[i + 1].focus();
-                    }
-                }
-            });
-        })();
-        </script>
-        """,
-        height=0,
-        width=0,
-    )
-
-
 def _normalize_service_account_info(raw_info: dict) -> dict:
     info = dict(raw_info)
     pk = info.get("private_key", "")
@@ -651,26 +611,7 @@ if "loaded" not in st.session_state:
         st.stop()
 
 st.session_state.setdefault("nav", "🔍 සෙවීම (Search & Pension Year Range)")
-st.session_state.setdefault("entry_draft", {
-    "division": None,
-    "school": "-- පාසල තෝරන්න --",
-    "name": "",
-    "gender": "ස්ත්‍රී",
-    "nic": "",
-    "birth_date": "",
-    "phone": "",
-    "address": "",
-    "qual": None,
-    "transfer": None,
-    "first_date": "",
-    "sch_date": "",
-    "app_sub": None,
-    "app_sub_other": "",
-    "os1": "නැත",
-    "os2": "නැත",
-    "os3": "නැත",
-    "other_details": "",
-})
+st.session_state.setdefault("entry_nonce", 0)
 st.session_state.setdefault("search_filters", {
     "nic": "",
     "name": "",
@@ -715,38 +656,34 @@ st.markdown(
     unsafe_allow_html=True,
 )
 
-enable_keyboard_nav_once()
-
 display_cols = [c for c in TEACHER_COLS if c != "Timestamp"]
 
 
 @st.fragment
 def render_entry_form():
     st.subheader("📝 නව ගුරු තොරතුරු ඇතුළත් කිරීම")
-    draft = st.session_state["entry_draft"]
+    nonce = st.session_state["entry_nonce"]
     lists_dict = st.session_state["lists_dict"]
     df_schools = st.session_state["df_schools"]
     df_teachers = st.session_state["df_teachers"]
 
-    c_div, c_sch = st.columns([1, 2])
-    with c_div:
-        div_opts = lists_dict["Divisions"]
-        div_idx = div_opts.index(draft["division"]) if draft["division"] in div_opts else 0
-        division = st.selectbox("කොට්ඨාසය", div_opts, index=div_idx, key="entry_div")
-    with c_sch:
-        sch_from_sheet = sorted({normalize_school_label(x) for x in df_schools["School"].tolist() if str(x).strip()}) if not df_schools.empty else []
-        sch_from_teachers = sorted({normalize_school_label(x) for x in df_teachers["School"].tolist() if str(x).strip()}) if not df_teachers.empty else []
-        school_list = ["-- පාසල තෝරන්න --"] + sorted(set(sch_from_sheet + sch_from_teachers) - {"පාසල සඳහන් කර නැත"})
-        sch_idx = school_list.index(draft["school"]) if draft["school"] in school_list else 0
-        school = st.selectbox("පාසලේ නම", school_list, index=sch_idx, key="entry_sch")
+    sch_from_sheet = sorted({normalize_school_label(x) for x in df_schools["School"].tolist() if str(x).strip()}) if not df_schools.empty else []
+    sch_from_teachers = sorted({normalize_school_label(x) for x in df_teachers["School"].tolist() if str(x).strip()}) if not df_teachers.empty else []
+    school_list = ["-- පාසල තෝරන්න --"] + sorted(set(sch_from_sheet + sch_from_teachers) - {"පාසල සඳහන් කර නැත"})
 
-    with st.form("teacher_entry_form", clear_on_submit=False):
+    with st.form(f"teacher_entry_form_{nonce}", clear_on_submit=False):
+        c_div, c_sch = st.columns([1, 2])
+        with c_div:
+            division = st.selectbox("කොට්ඨාසය", lists_dict["Divisions"], index=0, key=f"div_{nonce}")
+        with c_sch:
+            school = st.selectbox("පාසලේ නම", school_list, index=0, key=f"sch_{nonce}")
+
         c1, c2, c3 = st.columns(3)
         with c1:
-            teacher_name = st.text_input("ගුරුභවතාගේ නම *", value=draft["name"])
-            gender = st.selectbox("ස්ත්‍රී/පුරුෂ", ["ස්ත්‍රී", "පුරුෂ"], index=0 if draft["gender"] != "පුරුෂ" else 1)
-            nic = st.text_input("ජා.හැ. අංකය", value=draft["nic"])
-            birth_date_txt = st.text_input("උපන් දිනය (YYYY-MM-DD) *", value=draft["birth_date"], placeholder="1985-06-15")
+            teacher_name = st.text_input("ගුරුභවතාගේ නම *", value="", key=f"name_{nonce}")
+            gender = st.selectbox("ස්ත්‍රී/පුරුෂ", ["ස්ත්‍රී", "පුරුෂ"], index=0, key=f"gen_{nonce}")
+            nic = st.text_input("ජා.හැ. අංකය", value="", key=f"nic_{nonce}")
+            birth_date_txt = st.text_input("උපන් දිනය (YYYY-MM-DD) *", value="", placeholder="1985-06-15", key=f"bday_{nonce}")
             auto_pension = calc_pension_date_from_birth_date(birth_date_txt)
             st.markdown(
                 f'<div class="pension-box">🗓️ Auto Pension Date (Birth Date + 60 yrs): {auto_pension or "උපන් දිනය ඇතුළත් කරන්න"}</div>',
@@ -754,32 +691,26 @@ def render_entry_form():
             )
 
         with c2:
-            phone = st.text_input("දුරකථන අංකය", value=draft["phone"])
-            address = st.text_input("ලිපිනය", value=draft["address"])
-            qual_opts = lists_dict["Qualifications"]
-            qual_idx = qual_opts.index(draft["qual"]) if draft["qual"] in qual_opts else 0
-            qualification = st.selectbox("සුදුසුකම", qual_opts, index=qual_idx)
-            tr_opts = lists_dict["Transfer_Types"]
-            tr_idx = tr_opts.index(draft["transfer"]) if draft["transfer"] in tr_opts else 0
-            transfer_req = st.selectbox("මාරුවීම් ඉල්ලුම්", tr_opts, index=tr_idx)
+            phone = st.text_input("දුරකථන අංකය", value="", key=f"phone_{nonce}")
+            address = st.text_input("ලිපිනය", value="", key=f"addr_{nonce}")
+            qualification = st.selectbox("සුදුසුකම", lists_dict["Qualifications"], index=0, key=f"qual_{nonce}")
+            transfer_req = st.selectbox("මාරුවීම් ඉල්ලුම්", lists_dict["Transfer_Types"], index=0, key=f"tr_{nonce}")
 
         with c3:
-            first_date_txt = st.text_input("මුල් පත්වීම් දිනය (YYYY-MM-DD)", value=draft["first_date"], placeholder="2015-05-01")
+            first_date_txt = st.text_input("මුල් පත්වීම් දිනය (YYYY-MM-DD)", value="", placeholder="2015-05-01", key=f"fdate_{nonce}")
             st.markdown(f'<div class="duration-box">⏳ කලාපයේ සේවා කාලය: {calc_duration(first_date_txt) or "-"}</div>', unsafe_allow_html=True)
-            sch_date_txt = st.text_input("පාසලට පැමිණි දිනය (YYYY-MM-DD)", value=draft["sch_date"], placeholder="2020-01-10")
+            sch_date_txt = st.text_input("පාසලට පැමිණි දිනය (YYYY-MM-DD)", value="", placeholder="2020-01-10", key=f"sdate_{nonce}")
             st.markdown(f'<div class="duration-box">⏳ පාසලේ සේවා කාලය: {calc_duration(sch_date_txt) or "-"}</div>', unsafe_allow_html=True)
 
         c4, c5 = st.columns(2)
         with c4:
-            sub_opts = lists_dict["Subjects"]
-            sub_idx = sub_opts.index(draft["app_sub"]) if draft["app_sub"] in sub_opts else 0
-            app_subject = st.selectbox("පත්වීම් විෂය", sub_opts, index=sub_idx)
-            app_sub_other = st.text_input("වෙනත් ගුරුවරුන් හේතුව", value=draft["app_sub_other"])
+            app_subject = st.selectbox("පත්වීම් විෂය", lists_dict["Subjects"], index=0, key=f"sub_{nonce}")
+            app_sub_other = st.text_input("වෙනත් ගුරුවරුන් හේතුව", value="", key=f"subo_{nonce}")
         with c5:
-            os1 = st.text_input("වෙනත් විෂය 1", value=draft["os1"])
-            os2 = st.text_input("වෙනත් විෂය 2", value=draft["os2"])
-            os3 = st.text_input("වෙනත් විෂය 3", value=draft["os3"])
-            other_details = st.text_input("වෙනත් විස්තර", value=draft["other_details"])
+            os1 = st.text_input("වෙනත් විෂය 1", value="", key=f"os1_{nonce}")
+            os2 = st.text_input("වෙනත් විෂය 2", value="", key=f"os2_{nonce}")
+            os3 = st.text_input("වෙනත් විෂය 3", value="", key=f"os3_{nonce}")
+            other_details = st.text_input("වෙනත් විස්තර", value="", key=f"odet_{nonce}")
 
         submitted = st.form_submit_button("💾 Save Teacher Record", type="primary", use_container_width=True)
 
@@ -816,27 +747,9 @@ def render_entry_form():
                 "Other_Details": other_details.strip(),
             }
             append_teacher_row(row_dict)
-            st.session_state["entry_draft"] = {
-                "division": division,
-                "school": "-- පාසල තෝරන්න --",
-                "name": "",
-                "gender": "ස්ත්‍රී",
-                "nic": "",
-                "birth_date": "",
-                "phone": "",
-                "address": "",
-                "qual": None,
-                "transfer": None,
-                "first_date": "",
-                "sch_date": "",
-                "app_sub": None,
-                "app_sub_other": "",
-                "os1": "නැත",
-                "os2": "නැත",
-                "os3": "නැත",
-                "other_details": "",
-            }
-            st.success(f"✅ Save වුණා! Birth Date: {b_str} → Pension Date: {pension_str}")
+            st.session_state["entry_nonce"] += 1
+            st.success(f"✅ Save වුණා! Form එක empty කළා. (Pension Date: {pension_str})")
+            st.rerun(scope="fragment")
 
 
 @st.fragment
