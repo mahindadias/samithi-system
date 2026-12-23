@@ -1,5 +1,6 @@
 import io
 import re
+import unicodedata
 from datetime import date, datetime
 from dateutil.relativedelta import relativedelta
 import gspread
@@ -326,6 +327,11 @@ DEFAULT_LISTS = {
 
 GENDER_OPTIONS = ["නැත", "ස්ත්‍රී", "පුරුෂ"]
 
+_SCHOOL_ALIAS_MAP = {
+    # අවශ්‍ය නම් මෙතනට alias/typo mappings එකතු කරන්න:
+    # "දුටුගැමුණු ජාතික පාසල ": "දුටුගැමුණු ජාතික පාසල",
+}
+
 
 def normalize_subject_text(val: str) -> str:
     txt = re.sub(r"\s+", " ", str(val or "").strip())
@@ -364,11 +370,52 @@ def ensure_none_first_subjects(subjects: list[str]) -> list[str]:
     return ["නැත"] + sort_subjects_by_custom_order(cleaned)
 
 
+def _clean_unicode_spaces(val: str) -> str:
+    txt = unicodedata.normalize("NFC", str(val or ""))
+    txt = re.sub(r"[\u200b\u200c\u200d\ufeff]", "", txt)
+    txt = txt.replace("\u00a0", " ")
+    txt = re.sub(r"\s+", " ", txt).strip()
+    txt = re.sub(r"\s*/\s*", " / ", txt)
+    txt = re.sub(r"\s*-\s*", " - ", txt)
+    return txt
+
+
 def normalize_school_label(val: str) -> str:
-    txt = str(val or "").strip()
+    txt = _clean_unicode_spaces(val)
     if not txt or txt.lower() in ("nan", "none", "null", "-", "නැත"):
         return "නැත"
+    key_norm = txt.lower()
+    for alias, canon in _SCHOOL_ALIAS_MAP.items():
+        if key_norm == _clean_unicode_spaces(alias).lower():
+            return _clean_unicode_spaces(canon) or "නැත"
     return txt
+
+
+def school_group_key(val: str) -> str:
+    s = normalize_school_label(val)
+    if s == "නැත":
+        return ""
+    return re.sub(r"[\s\W_]+", "", s, flags=re.UNICODE).lower()
+
+
+def count_unique_schools(df_in: pd.DataFrame) -> int:
+    if df_in is None or df_in.empty:
+        return 0
+    keys = {school_group_key(x) for x in df_in["School"].tolist() if school_group_key(x)}
+    return len(keys)
+
+
+def deduplicate_school_options(schools: list[str]) -> list[str]:
+    seen_keys = set()
+    cleaned = []
+    for raw in schools:
+        lbl = normalize_school_label(raw)
+        key = school_group_key(lbl)
+        if not key or key in seen_keys:
+            continue
+        seen_keys.add(key)
+        cleaned.append(lbl)
+    return ["නැත"] + sorted(cleaned)
 
 
 def normalize_nic(nic_val: str) -> str:
@@ -430,6 +477,12 @@ def enrich_teachers_df(df_t: pd.DataFrame) -> tuple[pd.DataFrame, bool]:
     work = df_t.copy().reindex(columns=TEACHER_COLS, fill_value="").fillna("").astype(str)
     changed = False
     for idx, r in work.iterrows():
+        sch_raw = str(r.get("School", ""))
+        sch_norm = normalize_school_label(sch_raw)
+        if sch_norm != sch_raw:
+            work.at[idx, "School"] = sch_norm
+            changed = True
+
         b_raw = str(r.get("Birth_Date", "")).strip()
         b_parsed = parse_date_safe(b_raw)
         b_norm = b_parsed.strftime("%Y-%m-%d") if b_parsed else b_raw
@@ -575,6 +628,8 @@ def load_sheet_data(auto_sync_dob: bool = True, force_sync: bool = False):
             if non_empty_s
             else pd.DataFrame(columns=["Division", "School", "Census_No"])
         )
+        if not df_s.empty:
+            df_s["School"] = df_s["School"].apply(normalize_school_label)
     else:
         df_s = pd.DataFrame(columns=["Division", "School", "Census_No"])
 
@@ -596,7 +651,9 @@ def load_sheet_data(auto_sync_dob: bool = True, force_sync: bool = False):
 def append_teacher_row(row_dict: dict):
     sh = get_sheet()
     ws_t = ensure_ws(sh, TEACHERS_WS_NAME, TEACHER_COLS, rows=1500)
-    enriched, _ = enrich_teachers_df(pd.DataFrame([row_dict]))
+    row_copy = dict(row_dict)
+    row_copy["School"] = normalize_school_label(row_copy.get("School", ""))
+    enriched, _ = enrich_teachers_df(pd.DataFrame([row_copy]))
     row_map = {c: str(enriched.iloc[0].get(c, "")).strip() for c in TEACHER_COLS}
 
     sheet_hdrs = [str(h).strip() for h in ws_t.row_values(1)]
@@ -738,9 +795,11 @@ def render_grouped_school_view(df_in: pd.DataFrame, title: str = "🏫 පාස
         st.info("පෙන්වීමට දත්ත නැත.")
         return
     view_df = df_in.copy()
-    view_df["_sch_grp"] = view_df["School"].apply(normalize_school_label)
+    view_df["_sch_clean"] = view_df["School"].apply(normalize_school_label)
+    view_df["_sch_key"] = view_df["School"].apply(lambda x: school_group_key(x) or "__NONE__")
     display_cols = [c for c in TEACHER_COLS if c != "Timestamp"]
-    for school_name, grp in view_df.groupby("_sch_grp", sort=False):
+    for _, grp in view_df.groupby("_sch_key", sort=False):
+        school_name = grp["_sch_clean"].iloc[0]
         with st.expander(f"{school_name} ({len(grp)})", expanded=False):
             safe_grp = grp.reindex(columns=display_cols, fill_value="")
             st.dataframe(safe_grp.rename(columns=COL_LABELS_SI), use_container_width=True, hide_index=True)
@@ -840,16 +899,10 @@ def render_entry_form():
     df_schools = st.session_state["df_schools"]
     df_teachers = st.session_state["df_teachers"]
 
-    sch_from_sheet = (
-        [normalize_school_label(x) for x in df_schools["School"].tolist() if str(x).strip()]
-        if not df_schools.empty else []
-    )
-    sch_from_teachers = (
-        [normalize_school_label(x) for x in df_teachers["School"].tolist() if str(x).strip()]
-        if not df_teachers.empty else []
-    )
+    sch_from_sheet = df_schools["School"].tolist() if not df_schools.empty else []
+    sch_from_teachers = df_teachers["School"].tolist() if not df_teachers.empty else []
+    school_opts = deduplicate_school_options(sch_from_sheet + sch_from_teachers)
 
-    school_opts = ["නැත"] + sorted({s for s in (sch_from_sheet + sch_from_teachers) if s and s != "නැත"})
     div_opts = ["නැත"] + [d for d in dict.fromkeys(lists_dict.get("Divisions", [])) if d and d != "නැත"]
     qual_opts = ["නැත"] + [q for q in dict.fromkeys(lists_dict.get("Qualifications", [])) if q and q != "නැත"]
     transfer_opts = ["නැත"] + [t for t in dict.fromkeys(lists_dict.get("Transfer_Types", [])) if t and t != "නැත"]
@@ -914,7 +967,8 @@ def render_entry_form():
 
     if submitted:
         b_parsed = parse_date_safe(birth_date_txt)
-        if not teacher_name.strip() or school == "නැත" or division == "නැත" or app_subject == "නැත" or not b_parsed:
+        clean_school = normalize_school_label(school)
+        if not teacher_name.strip() or clean_school == "නැත" or division == "නැත" or app_subject == "නැත" or not b_parsed:
             st.warning("⚠️ කරුණාකර කොට්ඨාසය, පාසල, ගුරුභවතාගේ නම, පත්වීම් විෂය සහ වලංගු උපන් දිනය (YYYY-MM-DD) ඇතුළත් කරන්න.")
         else:
             b_str = b_parsed.strftime("%Y-%m-%d")
@@ -922,7 +976,7 @@ def render_entry_form():
             row_dict = {
                 "Timestamp": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
                 "Division": division,
-                "School": school,
+                "School": clean_school,
                 "Census_No": "නැත",
                 "Teacher_Name": teacher_name.strip(),
                 "Gender": gender,
@@ -982,7 +1036,7 @@ def render_list_editor():
         ws_t.clear()
         ws_t.update("A1", [sheet_hdrs] + rows_out, value_input_option="USER_ENTERED")
         st.session_state["df_teachers"] = enriched_edit
-        st.success("✅ Google Sheet යාවත්කාලීන කළා! (Birth_Date වලින් DOB/Pension Date auto update වුණා)")
+        st.success("✅ Google Sheet යාවත්කාලීන කළා! (School names & Birth_Date auto normalized)")
 
     st.download_button(
         "📥 Download Full Excel (.xlsx)",
@@ -1028,7 +1082,7 @@ if nav == "🔍 සෙවීම (Search & Pension Year Range)":
     else:
         clean_df, _ = deduplicate_teachers_df(df_teachers)
         sf = st.session_state["search_filters"]
-        school_opts = sorted({normalize_school_label(x) for x in clean_df["School"].unique()})
+        school_opts = [s for s in deduplicate_school_options(clean_df["School"].tolist()) if s != "නැත"]
         raw_subs = [str(x).strip() for x in clean_df["Appointment_Subject"].unique() if str(x).strip()]
         subj_unique = ensure_none_first_subjects(
             list(dict.fromkeys(raw_subs + [canonical_subject_label(x) for x in raw_subs]))
@@ -1090,7 +1144,8 @@ if nav == "🔍 සෙවීම (Search & Pension Year Range)":
         if sf["divs"]:
             res_df = res_df[res_df["Division"].astype(str).str.strip().isin(set(sf["divs"]))]
         if sf["schools"]:
-            res_df = res_df[res_df["School"].apply(normalize_school_label).isin(set(sf["schools"]))]
+            selected_keys = {school_group_key(x) for x in sf["schools"] if school_group_key(x)}
+            res_df = res_df[res_df["School"].apply(lambda x: school_group_key(x) in selected_keys)]
         if sf["subjs"]:
             q_norms = {normalize_subject_text(x) for x in sf["subjs"]}
             q_canons = {canonical_subject_label(x) for x in sf["subjs"]}
@@ -1126,7 +1181,11 @@ if nav == "🔍 සෙවීම (Search & Pension Year Range)":
 
         st.dataframe(res_df[display_cols].rename(columns=COL_LABELS_SI), use_container_width=True, hide_index=True, height=420)
         render_grouped_school_view(res_df, title="🏫 පාසල් අනුව Search ප්‍රතිඵල")
-        st.markdown(f'<div class="total-banner">📊 මුළු ගුරුවරු ගණන: {len(res_df)}</div>', unsafe_allow_html=True)
+        unique_sch_cnt = count_unique_schools(res_df)
+        st.markdown(
+            f'<div class="total-banner">📊 මුළු ගුරුවරු ගණන: {len(res_df)} | 🏫 පාසල් ගණන: {unique_sch_cnt}</div>',
+            unsafe_allow_html=True,
+        )
         st.download_button(
             "📥 Download Excel (.xlsx)",
             data=build_excel_download(res_df),
