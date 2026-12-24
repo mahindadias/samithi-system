@@ -1060,3 +1060,732 @@ def build_blank_a4_form_html(divisions: list[str], qualifications: list[str], tr
       margin-right: 5px;
     }}
     .date-boxes span {{
+      display: inline-block;
+      width: 18px; height: 18px;
+      border: 1px solid #111827;
+      margin-right: 2px;
+      text-align: center;
+      font-size: 10px;
+      line-height: 18px;
+      color: #6b7280;
+    }}
+    .sep {{ margin: 0 5px; font-weight: 700; }}
+    .line {{ border-bottom: 1px dotted #6b7280; height: 18px; }}
+    .sig-row {{ margin-top: 26px; display: flex; justify-content: space-between; }}
+    .sig {{ width: 45%; border-top: 1px solid #111827; text-align: center; padding-top: 4px; font-size: 11px; }}
+  </style>
+</head>
+<body>
+  <div class="hdr">
+    <h2>වැල්ලවාය කලාප අධ්‍යාපන කාර්යාලය</h2>
+    <p>ගුරු තොරතුරු ඇතුළත් කිරීමේ පෝරමය (Manual Entry - A4)</p>
+  </div>
+  <table>
+    <tr><td class="lbl">කොට්ඨාසය *</td><td>{div_html}</td></tr>
+    <tr><td class="lbl">පාසලේ නම *</td><td><div class="line"></div></td></tr>
+    <tr><td class="lbl">සංගණන අංකය</td><td><div class="line"></div></td></tr>
+    <tr><td class="lbl">ගුරුභවතාගේ සම්පූර්ණ නම *</td><td><div class="line"></div></td></tr>
+    <tr><td class="lbl">ස්ත්‍රී / පුරුෂ භාවය</td><td>{gen_html}</td></tr>
+    <tr><td class="lbl">ජාතික හැඳුනුම්පත් අංකය (NIC) *</td><td><div class="line"></div></td></tr>
+    <tr>
+      <td class="lbl">උපන් දිනය *</td>
+      <td class="date-boxes">
+        <span>Y</span><span>Y</span><span>Y</span><span>Y</span><span class="sep">-</span>
+        <span>M</span><span>M</span><span class="sep">-</span>
+        <span>D</span><span>D</span>
+      </td>
+    </tr>
+    <tr><td class="lbl">දුරකථන අංකය</td><td><div class="line"></div></td></tr>
+    <tr><td class="lbl">පෞද්ගලික ලිපිනය</td><td><div class="line"></div><div class="line"></div></td></tr>
+    <tr><td class="lbl">සුදුසුකම</td><td>{qual_html}</td></tr>
+    <tr><td class="lbl">මාරුවීම් ඉල්ලුම්</td><td>{tr_html}</td></tr>
+    <tr>
+      <td class="lbl">මුල් පත්වීම් දිනය</td>
+      <td class="date-boxes">
+        <span>Y</span><span>Y</span><span>Y</span><span>Y</span><span class="sep">-</span>
+        <span>M</span><span>M</span><span class="sep">-</span>
+        <span>D</span><span>D</span>
+      </td>
+    </tr>
+    <tr>
+      <td class="lbl">පාසලට පැමිණි දිනය</td>
+      <td class="date-boxes">
+        <span>Y</span><span>Y</span><span>Y</span><span>Y</span><span class="sep">-</span>
+        <span>M</span><span>M</span><span class="sep">-</span>
+        <span>D</span><span>D</span>
+      </td>
+    </tr>
+    <tr><td class="lbl">පත්වීම් විෂය *</td><td><div class="line"></div></td></tr>
+    <tr><td class="lbl">වෙනත් විෂය 1 / 2 / 3</td><td><div class="line"></div></td></tr>
+    <tr><td class="lbl">වෙනත් විස්තර</td><td><div class="line"></div><div class="line"></div></td></tr>
+  </table>
+  <div class="sig-row">
+    <div class="sig">ගුරුභවතාගේ අත්සන / දිනය</div>
+    <div class="sig">විදුහල්පති නිර්දේශය / අත්සන / නිල මුද්‍රාව</div>
+  </div>
+</body>
+</html>"""
+
+
+def inject_form_keyboard_nav():
+    """Allow Enter (without Shift) and ArrowUp/ArrowDown (on text inputs) to move between form fields."""
+    components.html(
+        """
+        <script>
+        (function() {
+            const doc = window.parent.document;
+            if (doc.__wellawayaKeyNavBound) return;
+            doc.__wellawayaKeyNavBound = true;
+
+            function getFocusables(form) {
+                const els = Array.from(form.querySelectorAll(
+                    'input:not([type="hidden"]):not([disabled]), select:not([disabled]), textarea:not([disabled])'
+                ));
+                return els.filter(el => el.offsetParent !== null);
+            }
+
+            doc.addEventListener('keydown', function(e) {
+                const target = e.target;
+                if (!target) return;
+                const form = target.closest('form[data-testid="stForm"]');
+                if (!form) return;
+
+                const isTextInput = target.tagName === 'INPUT' && (target.type === 'text' || target.type === 'search');
+                const isSelect = target.tagName === 'SELECT';
+                if (!isTextInput && !isSelect) return;
+
+                let dir = 0;
+                if (e.key === 'Enter' && !e.shiftKey) {
+                    dir = 1;
+                } else if (isTextInput && e.key === 'ArrowDown') {
+                    dir = 1;
+                } else if (isTextInput && e.key === 'ArrowUp') {
+                    dir = -1;
+                }
+                if (!dir) return;
+
+                const focusables = getFocusables(form);
+                const idx = focusables.indexOf(target);
+                if (idx === -1) return;
+
+                const next = focusables[idx + dir];
+                if (next) {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    next.focus();
+                    if (next.tagName === 'INPUT') next.select();
+                }
+            }, true);
+        })();
+        </script>
+        """,
+        height=0,
+    )
+
+
+def render_grouped_school_view(df_in: pd.DataFrame, title: str = "🏫 පාසල් අනුව වාර්තාව (Census_No අනුව)"):
+    st.markdown(f"#### {title}")
+    if df_in is None or df_in.empty:
+        st.info("පෙන්වීමට දත්ත නැත.")
+        return
+    view_df = df_in.copy()
+    view_df["_sch_clean"] = view_df["School"].apply(normalize_school_label)
+    view_df["_cen_norm"] = view_df["Census_No"].apply(normalize_census_no)
+    view_df["_grp_key"] = view_df["_cen_norm"].apply(lambda x: x if x else "__NO_CENSUS__")
+    display_cols = [c for c in TEACHER_COLS if c != "Timestamp"]
+    for grp_key, grp in view_df.groupby("_grp_key", sort=True):
+        school_name = grp["_sch_clean"].iloc[0]
+        if grp_key == "__NO_CENSUS__":
+            header_lbl = f"⚠️ Census_No නැති Records (ගුරුවරු: {len(grp)})"
+        else:
+            header_lbl = f"Census_No: {grp_key} — {school_name} (ගුරුවරු: {len(grp)})"
+        with st.expander(header_lbl, expanded=False):
+            safe_grp = grp.reindex(columns=display_cols, fill_value="")
+            st.dataframe(safe_grp.rename(columns=COL_LABELS_SI), use_container_width=True, hide_index=True)
+
+
+def render_duplicate_nic_section(key_prefix: str = "dup"):
+    st.subheader("⚠️ Duplicate NIC Records (වෙනම පෙන්වීම හා ID සකස් කිරීම)")
+    df_raw = st.session_state["df_teachers"]
+    dups_df = get_duplicate_nic_records(df_raw)
+
+    if dups_df.empty:
+        st.success("✅ Duplicate NIC records කිසිවක් නැත! සියලුම IDs නිවැරදියි.")
+        return
+
+    unique_dup_ids = dups_df["_nic_norm"].nunique()
+    st.warning(
+        f"🚨 Duplicate NICs **{unique_dup_ids}** ක් සඳහා Records **{len(dups_df)}** ක් හමුවුණා. "
+        "පහත වගුවේ **ජා.හැ. අංකය (NIC)** කෙළින්ම edit කරලා (හෝ අනවශ්‍ය row එක delete කරලා) Save කරන්න."
+    )
+
+    edit_cols = [
+        "Sheet_Row",
+        "NIC",
+        "Teacher_Name",
+        "School",
+        "Census_No",
+        "Division",
+        "Birth_Date",
+        "Appointment_Subject",
+        "Phone",
+    ]
+    labels_with_row = {**COL_LABELS_SI, "Sheet_Row": "Sheet Row #"}
+    inv_labels = {v: k for k, v in labels_with_row.items()}
+
+    view_edit = dups_df[edit_cols].copy().rename(columns=labels_with_row)
+    edited_dups = st.data_editor(
+        view_edit,
+        use_container_width=True,
+        hide_index=True,
+        num_rows="delete",
+        disabled=["Sheet Row #"],
+        key=f"{key_prefix}_nic_editor",
+    )
+
+    if st.button("💾 Save Fixed NICs to Google Sheet", type="primary", use_container_width=True, key=f"{key_prefix}_save_btn"):
+        edited_internal = edited_dups.rename(columns=inv_labels)
+        orig_rows = [int(x) for x in dups_df["Sheet_Row"].tolist()]
+        kept_rows = {int(x) for x in edited_internal["Sheet_Row"].tolist() if str(x).strip()}
+        deleted_rows = set(orig_rows) - kept_rows
+
+        full_df = df_raw.copy().reset_index(drop=True)
+        full_df["_sheet_row"] = full_df.index + 2
+
+        for _, er in edited_internal.iterrows():
+            s_row = int(er["Sheet_Row"])
+            mask = full_df["_sheet_row"] == s_row
+            if mask.any():
+                idx = full_df[mask].index[0]
+                for col in edit_cols:
+                    if col == "Sheet_Row":
+                        continue
+                    val = str(er.get(col, "")).strip()
+                    if col == "NIC":
+                        val = normalize_nic(val) or "නැත"
+                    elif col == "School":
+                        val = normalize_school_label(val)
+                    elif col == "Census_No":
+                        val = normalize_census_no(val) or "නැත"
+                    full_df.at[idx, col] = val
+
+        if deleted_rows:
+            full_df = full_df[~full_df["_sheet_row"].isin(deleted_rows)].copy()
+
+        full_df = full_df.drop(columns=["_sheet_row"]).reset_index(drop=True)
+        write_teachers_df_to_sheet(full_df)
+        st.success("✅ Duplicate NIC වෙනස්කම් Google Sheet එකට හා Summary sheet එකට Save වුණා!")
+        st.rerun()
+
+
+def render_approved_cadre_page():
+    st.subheader("🏛️ Approved Cadre — කලාපයේ පාසල්වල අනුමත ගුරු සංඛ්‍යාව")
+    df_teachers = st.session_state["df_teachers"]
+    df_schools = st.session_state["df_schools"]
+    df_cadre = st.session_state.get("df_cadre", pd.DataFrame(columns=CADRE_COLS))
+
+    catalog_df = build_schools_catalog_df(df_teachers, df_schools=df_schools, df_cadre=df_cadre)
+    if catalog_df.empty:
+        st.info("පාසල් ලැයිස්තුව හමුවුණේ නැත. පහතින් අලුත් row එකක් එකතු කරන්න.")
+        catalog_df = pd.DataFrame(columns=CADRE_COLS)
+
+    st.caption("පහත වගුවේ Census_No, කොට්ඨාසය, පාසලේ නම සහ Approved_Cadre edit කරන්න; අනවශ්‍ය row එකක් select කර Delete කරන්න.")
+
+    cadre_labels = {
+        "Census_No": "සංගණන අංකය (Census_No)",
+        "Division": "කොට්ඨාසය",
+        "School": "පාසලේ නම",
+        "Approved_Cadre": "අනුමත ගුරු සංඛ්‍යාව (Approved Cadre)",
+    }
+    inv_cadre_labels = {v: k for k, v in cadre_labels.items()}
+
+    edited_cadre = st.data_editor(
+        catalog_df.rename(columns=cadre_labels),
+        use_container_width=True,
+        hide_index=True,
+        num_rows="dynamic",
+        column_config={
+            "අනුමත ගුරු සංඛ්‍යාව (Approved Cadre)": st.column_config.NumberColumn(min_value=0, max_value=500, step=1)
+        },
+        key="approved_cadre_editor",
+    )
+
+    if st.button("💾 Save Approved Cadre & Sync Summary Sheet", type="primary", use_container_width=True):
+        raw_c = edited_cadre.rename(columns=inv_cadre_labels)
+        sh = get_sheet()
+        saved_c = save_cadre_df_to_sheet(raw_c, sh=sh)
+        sync_summary_sheet(df_teachers, sh=sh, df_cadre=saved_c)
+        st.success(f"✅ Approved Cadre ({len(saved_c)} පාසල්) Save වී Summary Sheet යාවත්කාලීන කළා!")
+        st.rerun()
+
+
+if "loaded" not in st.session_state:
+    try:
+        t_df, s_df, c_df, l_dict, _ = load_sheet_data(auto_sync_dob=True, force_sync=False)
+        st.session_state["df_teachers"] = t_df
+        st.session_state["df_schools"] = s_df
+        st.session_state["df_cadre"] = c_df
+        st.session_state["lists_dict"] = l_dict
+        st.session_state["loaded"] = True
+    except Exception as e:
+        st.error(f"Google Sheet සම්බන්ධ වීමේ දෝෂයක්: {e}")
+        st.stop()
+
+NAV_OPTIONS = [
+    "📝 ඇතුළත් කිරීම",
+    "🔍 සෙවීම (Search & Pension Year Range)",
+    "⚠️ Duplicate NIC (Check & Fix)",
+    "🏛️ Approved Cadre",
+    "📋 නාමලේඛනය",
+    "📊 Summary Sheet",
+    "🖨️ A4 Form Print",
+]
+if st.session_state.get("nav") not in NAV_OPTIONS:
+    st.session_state["nav"] = NAV_OPTIONS[0]
+
+st.session_state.setdefault("entry_nonce", 0)
+st.session_state.setdefault("search_filters", {
+    "nic": "",
+    "name": "",
+    "schools": [],
+    "subjs": [],
+    "genders": [],
+    "divs": [],
+    "use_year_range": False,
+    "year_from": 2026,
+    "year_to": 2035,
+    "ret_from": None,
+    "ret_to": None,
+})
+
+lists_dict_sidebar = st.session_state["lists_dict"]
+a4_html_sidebar = build_blank_a4_form_html(
+    lists_dict_sidebar.get("Divisions", []),
+    lists_dict_sidebar.get("Qualifications", []),
+    lists_dict_sidebar.get("Transfer_Types", []),
+)
+
+sidebar_clean_df, _ = deduplicate_teachers_df(st.session_state["df_teachers"])
+sidebar_stats = get_teacher_count_stats(sidebar_clean_df)
+sidebar_dups_cnt = len(get_duplicate_nic_records(st.session_state["df_teachers"]))
+
+with st.sidebar:
+    st.markdown("### 🏫 කාර්යාල පද්ධතිය")
+    nav = st.radio("ප්‍රධාන මෙනුව", NAV_OPTIONS, key="nav")
+    st.divider()
+    st.caption(f"Sheet: **{SHEET_NAME}** → **{TEACHERS_WS_NAME}** / **{SUMMARY_WS_NAME}**")
+    st.caption(f"👨‍🏫 Teachers Total: **{sidebar_stats['total_rows']}**")
+    if sidebar_dups_cnt > 0:
+        st.warning(f"⚠️ Duplicate NIC Records: **{sidebar_dups_cnt}**")
+    if st.button("🔄 Sync Pension & Summary Sheet", use_container_width=True):
+        t_df, s_df, c_df, l_dict, _ = load_sheet_data(auto_sync_dob=True, force_sync=True)
+        st.session_state["df_teachers"] = t_df
+        st.session_state["df_schools"] = s_df
+        st.session_state["df_cadre"] = c_df
+        st.session_state["lists_dict"] = l_dict
+        st.toast("Pension Dates & Summary sheet synced!")
+    st.download_button(
+        "⬇️ Download A4 Blank Form (.html)",
+        data=a4_html_sidebar.encode("utf-8"),
+        file_name="Wellawaya_Teacher_Blank_Form_A4.html",
+        mime="text/html",
+        use_container_width=True,
+    )
+
+st.markdown(
+    """
+    <div class="main-header">
+        <h2>🏫 වැල්ලවාය කලාප අධ්‍යාපන කාර්යාලය</h2>
+        <p style="margin:0;">ගුරු තොරතුරු කළමනාකරණ පද්ධතිය</p>
+    </div>
+    """,
+    unsafe_allow_html=True,
+)
+
+display_cols = [c for c in TEACHER_COLS if c != "Timestamp"]
+
+
+def hard_reset_entry_form():
+    prefixes = (
+        "div_", "sch_", "cen_", "name_", "gen_", "nic_", "bday_",
+        "phone_", "addr_", "qual_", "tr_", "fdate_", "sdate_",
+        "sub_", "subo_", "os1_", "os2_", "os3_", "odet_",
+        "teacher_entry_form_",
+    )
+    for k in list(st.session_state.keys()):
+        if k.startswith(prefixes):
+            del st.session_state[k]
+    st.session_state["entry_nonce"] = st.session_state.get("entry_nonce", 0) + 1
+
+
+def render_entry_form():
+    st.subheader("📝 ගුරු තොරතුරු ඇතුළත් කිරීමේ පෝරමය")
+    inject_form_keyboard_nav()
+    nonce = st.session_state.get("entry_nonce", 0)
+    lists_dict = st.session_state["lists_dict"]
+    df_schools = st.session_state["df_schools"]
+    df_teachers = st.session_state["df_teachers"]
+
+    sch_from_sheet = df_schools["School"].tolist() if not df_schools.empty else []
+    sch_from_teachers = df_teachers["School"].tolist() if not df_teachers.empty else []
+    school_opts = deduplicate_school_options(sch_from_sheet + sch_from_teachers)
+
+    div_opts = ["නැත"] + [d for d in dict.fromkeys(lists_dict.get("Divisions", [])) if d and d != "නැත"]
+    qual_opts = ["නැත"] + [q for q in dict.fromkeys(lists_dict.get("Qualifications", [])) if q and q != "නැත"]
+    transfer_opts = ["නැත"] + [t for t in dict.fromkeys(lists_dict.get("Transfer_Types", [])) if t and t != "නැත"]
+    subject_opts = ensure_none_first_subjects(lists_dict.get("Subjects", []))
+
+    with st.form(f"teacher_entry_form_{nonce}", clear_on_submit=False):
+        c_div, c_sch, c_cen = st.columns([1, 1.8, 1])
+        with c_div:
+            division = st.selectbox("කොට්ඨාසය *", options=div_opts, index=0, key=f"div_{nonce}")
+        with c_sch:
+            school = st.selectbox("පාසලේ නම *", options=school_opts, index=0, key=f"sch_{nonce}")
+        with c_cen:
+            manual_cen = st.text_input("සංගණන අංකය (Census_No)", value="", key=f"cen_{nonce}")
+
+        c1, c2, c3 = st.columns(3)
+        with c1:
+            teacher_name = st.text_input("ගුරුභවතාගේ සම්පූර්ණ නම *", value="", key=f"name_{nonce}")
+            gender = st.selectbox("ස්ත්‍රී / පුරුෂ භාවය", options=GENDER_OPTIONS, index=0, key=f"gen_{nonce}")
+            nic = st.text_input("ජාතික හැඳුනුම්පත් අංකය (NIC) *", value="", key=f"nic_{nonce}")
+            birth_date_txt = st.text_input("උපන් දිනය (YYYY-MM-DD) *", value="", key=f"bday_{nonce}")
+            auto_pension = calc_pension_date_from_birth_date(birth_date_txt)
+            st.markdown(
+                f'<div class="pension-box">🗓️ විශ්‍රාම යන දිනය (60): {auto_pension or "නැත"}</div>',
+                unsafe_allow_html=True,
+            )
+
+        with c2:
+            phone = st.text_input("දුරකථන අංකය", value="", key=f"phone_{nonce}")
+            address = st.text_input("පෞද්ගලික ලිපිනය", value="", key=f"addr_{nonce}")
+            qualification = st.selectbox("සුදුසුකම", options=qual_opts, index=0, key=f"qual_{nonce}")
+            transfer_req = st.selectbox("මාරුවීම් ඉල්ලුම්", options=transfer_opts, index=0, key=f"tr_{nonce}")
+
+        with c3:
+            first_date_txt = st.text_input("මුල් පත්වීම් දිනය (YYYY-MM-DD)", value="", key=f"fdate_{nonce}")
+            st.markdown(
+                f'<div class="duration-box">⏳ කලාපයේ / මුළු සේවා කාලය: {calc_duration(first_date_txt) or "නැත"}</div>',
+                unsafe_allow_html=True,
+            )
+            sch_date_txt = st.text_input("පාසලට පැමිණි දිනය (YYYY-MM-DD)", value="", key=f"sdate_{nonce}")
+            st.markdown(
+                f'<div class="duration-box">⏳ පාසලේ සේවා කාලය: {calc_duration(sch_date_txt) or "නැත"}</div>',
+                unsafe_allow_html=True,
+            )
+
+        c4, c5 = st.columns(2)
+        with c4:
+            app_subject = st.selectbox("පත්වීම් විෂය *", options=subject_opts, index=0, key=f"sub_{nonce}")
+            app_sub_other = st.text_input("වෙනත් ගුරුවරුන් හේතුව", value="", key=f"subo_{nonce}")
+        with c5:
+            os1 = st.selectbox("වෙනත් විෂය 1", options=subject_opts, index=0, key=f"os1_{nonce}")
+            os2 = st.selectbox("වෙනත් විෂය 2", options=subject_opts, index=0, key=f"os2_{nonce}")
+            os3 = st.selectbox("වෙනත් විෂය 3", options=subject_opts, index=0, key=f"os3_{nonce}")
+            other_details = st.text_input("වෙනත් විස්තර", value="", key=f"odet_{nonce}")
+
+        col_save, col_clear = st.columns([3, 1])
+        with col_save:
+            submitted = st.form_submit_button("💾 Save Teacher Record", type="primary", use_container_width=True)
+        with col_clear:
+            manual_clear = st.form_submit_button("🧹 Form Empty", use_container_width=True)
+
+    if manual_clear:
+        hard_reset_entry_form()
+        st.rerun()
+
+    if submitted:
+        b_parsed = parse_date_safe(birth_date_txt)
+        clean_school = normalize_school_label(school)
+        clean_census = resolve_census_no_for_school(clean_school, manual_cen, df_schools, df_teachers)
+        if not teacher_name.strip() or clean_school == "නැත" or division == "නැත" or app_subject == "නැත" or not b_parsed:
+            st.warning("⚠️ කරුණාකර කොට්ඨාසය, පාසල, ගුරුභවතාගේ නම, පත්වීම් විෂය සහ වලංගු උපන් දිනය (YYYY-MM-DD) ඇතුළත් කරන්න.")
+        else:
+            b_str = b_parsed.strftime("%Y-%m-%d")
+            pension_str = calc_pension_date_from_birth_date(b_parsed)
+            row_dict = {
+                "Timestamp": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+                "Division": division,
+                "School": clean_school,
+                "Census_No": clean_census,
+                "Teacher_Name": teacher_name.strip(),
+                "Gender": gender,
+                "NIC": normalize_nic(nic) or "නැත",
+                "Birth_Date": b_str,
+                "DOB": pension_str or "නැත",
+                "Phone": phone.strip() or "නැත",
+                "Address": address.strip() or "නැත",
+                "Qualification": qualification,
+                "First_Appointment_Date": format_date_input_text(first_date_txt),
+                "Total_Service_Duration": calc_duration(first_date_txt) or "නැත",
+                "Present_School_Date": format_date_input_text(sch_date_txt),
+                "School_Service_Duration": calc_duration(sch_date_txt) or "නැත",
+                "Appointment_Subject": app_subject,
+                "Appointment_Subject_Other": app_sub_other.strip() or "නැත",
+                "Other_Subject_1": os1,
+                "Other_Subject_2": os2,
+                "Other_Subject_3": os3,
+                "Transfer_Request": transfer_req,
+                "Other_Details": other_details.strip() or "නැත",
+            }
+            append_teacher_row(row_dict)
+            hard_reset_entry_form()
+            st.toast(f"✅ Save වුණා! (Census_No: {clean_census} | Pension: {pension_str})")
+            st.rerun()
+
+
+@st.fragment
+def render_list_editor():
+    st.subheader("📋 සියලුම ගුරු තොරතුරු (Census_No Auto Sync + Summary Update)")
+    df_teachers = st.session_state["df_teachers"]
+    if df_teachers.empty:
+        st.info("දත්ත නැත.")
+        return
+
+    clean_df, _ = deduplicate_teachers_df(df_teachers)
+    edit_df = clean_df[display_cols].copy()
+    edited = st.data_editor(
+        edit_df.rename(columns=COL_LABELS_SI),
+        use_container_width=True,
+        num_rows="dynamic",
+        hide_index=True,
+        key="teachers_editor",
+    )
+    if st.button("💾 Save Changes to Google Sheet", type="primary", use_container_width=True):
+        inv_map = {v: k for k, v in COL_LABELS_SI.items()}
+        raw_edited = edited.rename(columns=inv_map)
+        raw_edited["Timestamp"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        write_teachers_df_to_sheet(raw_edited)
+        st.success("✅ Teachers & Summary sheet යාවත්කාලීන කළා!")
+
+    st.download_button(
+        "📥 Download Full Excel (.xlsx - Teachers + Summary)",
+        data=build_excel_download(clean_df),
+        file_name="Wellawaya_Teachers_All.xlsx",
+        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        use_container_width=True,
+    )
+
+
+def render_summary_page():
+    st.subheader("📊 Summary Sheet — Approved Cadre vs Teachers Count")
+    df_teachers = st.session_state["df_teachers"]
+    df_cadre = st.session_state.get("df_cadre", pd.DataFrame(columns=CADRE_COLS))
+    clean_df, _ = deduplicate_teachers_df(df_teachers)
+    summary_df = build_school_summary_from_teachers(clean_df, df_cadre=df_cadre)
+
+    total_approved = int(summary_df["Approved_Cadre"].sum()) if not summary_df.empty else 0
+    total_teachers = int(summary_df["Teachers_Count"].sum()) if not summary_df.empty else 0
+    missing_census_cnt = int(clean_df["Census_No"].apply(lambda x: normalize_census_no(x) == "").sum())
+
+    m1, m2, m3, m4 = st.columns(4)
+    m1.metric("🏛️ Approved Cadre Total", total_approved)
+    m2.metric("👨‍🏫 Teachers Total", total_teachers)
+    m3.metric("⚖️ Balance (Approved - Teachers)", format_balance_status(total_approved, total_teachers))
+    m4.metric("⚠️ Census_No නැති Records", missing_census_cnt)
+
+    if st.button("📤 Update Google Sheet 'Summary' Tab Now", type="primary", use_container_width=True):
+        sync_summary_sheet(clean_df, df_cadre=df_cadre)
+        st.success(f"✅ Summary sheet update වුණා! (Approved: {total_approved}, Teachers: {total_teachers})")
+
+    summary_labels = {
+        "Census_No": "සංගණන අංකය",
+        "Division": "කොට්ඨාසය",
+        "School": "පාසලේ නම",
+        "Approved_Cadre": "අනුමත ගුරු සංඛ්‍යාව",
+        "Teachers_Count": "සිටින ගුරු සංඛ්‍යාව",
+        "Balance_Status": "අතිරික්ත / ඌන තත්ත්වය",
+    }
+    st.dataframe(summary_df.rename(columns=summary_labels), use_container_width=True, hide_index=True)
+
+    total_balance_txt = format_balance_status(total_approved, total_teachers)
+    st.markdown(
+        f'<div class="total-banner">'
+        f'📌 TOTAL — අනුමත ගුරු එකතුව: {total_approved} | '
+        f'සිටින මුළු ගුරු සංඛ්‍යාව: {total_teachers} | '
+        f'තත්ත්වය: {total_balance_txt}'
+        f'</div>',
+        unsafe_allow_html=True,
+    )
+
+    st.download_button(
+        "📥 Download Excel (.xlsx - Teachers + Summary)",
+        data=build_excel_download(clean_df),
+        file_name="Wellawaya_Teachers_Summary.xlsx",
+        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        use_container_width=True,
+    )
+
+
+def render_print_a4_page():
+    st.markdown('<div class="no-print-ui">', unsafe_allow_html=True)
+    st.subheader("🖨️ A4 Blank Manual Entry Form (Print)")
+    col_p, col_d = st.columns(2)
+    with col_p:
+        components.html(
+            """
+            <button onclick="window.parent.print()" style="width:100%;padding:10px 14px;background:#1e3a8a;color:#fff;border:none;border-radius:8px;font-weight:700;cursor:pointer;">
+              🖨️ Print A4 Form (Ctrl+P)
+            </button>
+            """,
+            height=52,
+        )
+    with col_d:
+        st.download_button(
+            "⬇️ Download A4 Blank Form (.html)",
+            data=a4_html_sidebar.encode("utf-8"),
+            file_name="Wellawaya_Teacher_Blank_Form_A4.html",
+            mime="text/html",
+            use_container_width=True,
+        )
+    st.markdown("</div>", unsafe_allow_html=True)
+    components.html(a4_html_sidebar, height=840, scrolling=True)
+
+
+if nav == "📝 ඇතුළත් කිරීම":
+    render_entry_form()
+
+elif nav == "🔍 සෙවීම (Search & Pension Year Range)":
+    st.subheader("🔍 Pension Year Range / Date Search (From Birth Date)")
+    df_teachers = st.session_state["df_teachers"]
+    lists_dict = st.session_state["lists_dict"]
+
+    if df_teachers.empty:
+        st.info("Google Sheet එකේ දත්ත නැත.")
+    else:
+        clean_df, removed_dup_cnt = deduplicate_teachers_df(df_teachers)
+        base_stats = get_teacher_count_stats(clean_df)
+        sf = st.session_state["search_filters"]
+        school_opts = [s for s in deduplicate_school_options(clean_df["School"].tolist()) if s != "නැත"]
+        raw_subs = [str(x).strip() for x in clean_df["Appointment_Subject"].unique() if str(x).strip()]
+        subj_unique = ensure_none_first_subjects(
+            list(dict.fromkeys(raw_subs + [canonical_subject_label(x) for x in raw_subs]))
+        )
+        gender_unique = sorted([x for x in clean_df["Gender"].unique() if str(x).strip()])
+
+        with st.form("search_form"):
+            s1, s2, s3 = st.columns(3)
+            with s1:
+                f_nic = st.text_input("🆔 NIC", value=sf["nic"]).strip()
+            with s2:
+                f_name = st.text_input("👤 නම", value=sf["name"]).strip()
+            with s3:
+                f_schools = st.multiselect("🏫 පාසල්", school_opts, default=[x for x in sf["schools"] if x in school_opts])
+
+            s4, s5, s6 = st.columns([2.5, 1.25, 1.25])
+            with s4:
+                f_subjs = st.multiselect("📚 විෂය", subj_unique, default=[x for x in sf["subjs"] if x in subj_unique])
+            with s5:
+                f_genders = st.multiselect("⚧ Gender", gender_unique, default=[x for x in sf["genders"] if x in gender_unique])
+            with s6:
+                f_divs = st.multiselect("📍 කොට්ඨාස", lists_dict["Divisions"], default=[x for x in sf["divs"] if x in lists_dict["Divisions"]])
+
+            y1, y2, y3, y4, y5 = st.columns([1.3, 1.5, 1.5, 1.8, 1.8])
+            with y1:
+                f_use_yr = st.checkbox("Year Range Enable", value=bool(sf["use_year_range"]))
+            with y2:
+                f_yr_from = st.number_input("Pension Year සිට", min_value=1990, max_value=2100, value=int(sf["year_from"]), step=1)
+            with y3:
+                f_yr_to = st.number_input("Pension Year දක්වා", min_value=1990, max_value=2100, value=int(sf["year_to"]), step=1)
+            with y4:
+                f_ret_from = st.date_input("Pension Date සිට", value=sf["ret_from"], min_value=date(1990, 1, 1), max_value=date(2100, 12, 31))
+            with y5:
+                f_ret_to = st.date_input("Pension Date දක්වා", value=sf["ret_to"], min_value=date(1990, 1, 1), max_value=date(2100, 12, 31))
+
+            b1, b2 = st.columns([2, 1])
+            with b1:
+                apply_btn = st.form_submit_button("🔍 Search Apply", type="primary", use_container_width=True)
+            with b2:
+                reset_btn = st.form_submit_button("🧹 Reset Filters", use_container_width=True)
+
+        if apply_btn:
+            st.session_state["search_filters"] = {
+                "nic": f_nic, "name": f_name, "schools": f_schools, "subjs": f_subjs,
+                "genders": f_genders, "divs": f_divs, "use_year_range": bool(f_use_yr),
+                "year_from": int(f_yr_from), "year_to": int(f_yr_to),
+                "ret_from": f_ret_from, "ret_to": f_ret_to,
+            }
+            sf = st.session_state["search_filters"]
+        elif reset_btn:
+            st.session_state["search_filters"] = {
+                "nic": "", "name": "", "schools": [], "subjs": [], "genders": [], "divs": [],
+                "use_year_range": False, "year_from": 2026, "year_to": 2035,
+                "ret_from": None, "ret_to": None,
+            }
+            sf = st.session_state["search_filters"]
+
+        res_df = clean_df.copy()
+        if sf["divs"]:
+            res_df = res_df[res_df["Division"].astype(str).str.strip().isin(set(sf["divs"]))]
+        if sf["schools"]:
+            selected_keys = {school_name_fallback_key(x) for x in sf["schools"] if school_name_fallback_key(x)}
+            res_df = res_df[res_df["School"].apply(lambda x: school_name_fallback_key(x) in selected_keys)]
+        if sf["subjs"]:
+            q_norms = {normalize_subject_text(x) for x in sf["subjs"]}
+            q_canons = {canonical_subject_label(x) for x in sf["subjs"]}
+            res_df = res_df[res_df["Appointment_Subject"].apply(lambda v: normalize_subject_text(v) in q_norms or canonical_subject_label(v) in q_canons)]
+        if sf["genders"]:
+            res_df = res_df[res_df["Gender"].astype(str).str.strip().isin(set(sf["genders"]))]
+        if sf["nic"]:
+            res_df = res_df[res_df["NIC"].apply(normalize_nic).str.contains(normalize_nic(sf["nic"]), na=False, regex=False)]
+        if sf["name"]:
+            res_df = res_df[res_df["Teacher_Name"].str.contains(sf["name"], case=False, na=False, regex=False)]
+
+        if sf["use_year_range"]:
+            yr_min = min(int(sf["year_from"]), int(sf["year_to"]))
+            yr_max = max(int(sf["year_from"]), int(sf["year_to"]))
+            def _in_yr_range(row) -> bool:
+                d_p = parse_date_safe(row.get("DOB", "")) or parse_date_safe(calc_pension_date_from_birth_date(row.get("Birth_Date", "")))
+                return d_p is not None and yr_min <= d_p.year <= yr_max
+            res_df = res_df[res_df.apply(_in_yr_range, axis=1)]
+
+        ret_from_d = parse_date_safe(sf.get("ret_from"))
+        ret_to_d = parse_date_safe(sf.get("ret_to"))
+        if ret_from_d or ret_to_d:
+            def _in_date_range(row) -> bool:
+                d_p = parse_date_safe(row.get("DOB", "")) or parse_date_safe(calc_pension_date_from_birth_date(row.get("Birth_Date", "")))
+                if d_p is None:
+                    return False
+                if ret_from_d and d_p < ret_from_d:
+                    return False
+                if ret_to_d and d_p > ret_to_d:
+                    return False
+                return True
+            res_df = res_df[res_df.apply(_in_date_range, axis=1)]
+
+        st.dataframe(res_df[display_cols].rename(columns=COL_LABELS_SI), use_container_width=True, hide_index=True, height=420)
+        render_grouped_school_view(res_df, title="🏫 පාසල් අනුව Search ප්‍රතිඵල (Census_No අනුව)")
+        res_stats = get_teacher_count_stats(res_df)
+        st.markdown(
+            f'<div class="total-banner">'
+            f'📊 Search ගුරුවරු: {res_stats["total_rows"]} / Sheet Total: {base_stats["total_rows"]} '
+            f'| 🆔 Missing NIC: {res_stats["missing_nic"]}'
+            f'</div>',
+            unsafe_allow_html=True,
+        )
+        if removed_dup_cnt > 0:
+            st.warning(f"⚠️ Duplicate valid NIC rows ({removed_dup_cnt}) merge කර පෙන්වා ඇත. පහතින් ID හදන්න:")
+            with st.expander("🛠️ Duplicate NIC Records පෙන්වන්න / ID සකසන්න", expanded=True):
+                render_duplicate_nic_section(key_prefix="search_dup")
+        st.download_button(
+            "📥 Download Excel (.xlsx - Teachers + Summary)",
+            data=build_excel_download(res_df),
+            file_name="Wellawaya_Teachers_Search.xlsx",
+            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            use_container_width=True,
+        )
+
+elif nav == "⚠️ Duplicate NIC (Check & Fix)":
+    render_duplicate_nic_section(key_prefix="tab_dup")
+
+elif nav == "🏛️ Approved Cadre":
+    render_approved_cadre_page()
+
+elif nav == "📋 නාමලේඛනය":
+    render_list_editor()
+
+elif nav == "📊 Summary Sheet":
+    render_summary_page()
+
+elif nav == "🖨️ A4 Form Print":
+    render_print_a4_page()
